@@ -1,0 +1,65 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/ids"
+	"[[.ModulePath]]/internal/rbac"
+)
+
+// EnsureSuperAdmin idempotently creates the default super_admin user if email does not yet exist.
+func EnsureSuperAdmin(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	email, fullName, password string,
+) (bool, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	if email == "" || password == "" {
+		return false, nil
+	}
+
+	fullName = strings.TrimSpace(fullName)
+	if fullName == "" {
+		fullName = "Super Admin"
+	}
+
+	queries := database.New(pool)
+	if _, err := queries.GetUserByEmail(ctx, email); err == nil {
+		return false, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("check super admin %q: %w", email, err)
+	}
+
+	userID, err := ids.NewUser()
+	if err != nil {
+		return false, fmt.Errorf("generate super admin id: %w", err)
+	}
+
+	hash, err := HashPassword(password)
+	if err != nil {
+		return false, fmt.Errorf("hash super admin password: %w", err)
+	}
+
+	if _, err := queries.CreateUser(ctx, database.CreateUserParams{
+		ID:           userID,
+		Email:        email,
+		FullName:     fullName,
+		PasswordHash: hash,
+		Role:         string(rbac.RoleSuperAdmin),
+	}); err != nil {
+		if _, lookupErr := queries.GetUserByEmail(ctx, email); lookupErr == nil {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("create super admin %q: %w", email, err)
+	}
+
+	return true, nil
+}

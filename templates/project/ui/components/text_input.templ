@@ -1,0 +1,38 @@
+package components
+
+type TextInputProps struct {
+	ID           string
+	Name         string
+	Label        string
+	Value        string
+	Placeholder  string
+	Error        string
+	Required     bool
+	Autocomplete string
+}
+
+templ TextInput(p TextInputProps) {
+	<fieldset class="fieldset w-full space-y-1.5">
+		if p.Label != "" {
+			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
+				<label for={ p.ID }>{ p.Label }</label>
+				if p.Required {
+					<span class="ml-0.5 text-error">*</span>
+				}
+			</legend>
+		}
+		<input
+			id={ p.ID }
+			type="text"
+			name={ p.Name }
+			value={ p.Value }
+			placeholder={ p.Placeholder }
+			if p.Autocomplete != "" {
+				autocomplete={ p.Autocomplete }
+			}
+			required?={ p.Required }
+			class={ "input w-full bg-base-100 text-sm text-base-content placeholder:text-base-content/40 " + map[bool]string{true: "input-error border-error", false: ""}[p.Error != ""] }
+		/>
+		@FieldError(p.Error)
+	</fieldset>
+}

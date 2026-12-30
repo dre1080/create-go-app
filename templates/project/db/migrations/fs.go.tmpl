@@ -1,0 +1,161 @@
+package migrations
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+[[- if .WithJobs]]
+	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
+	"github.com/riverqueue/river/rivermigrate"
+[[- end]]
+)
+
+// FS embeds all lexicographically ordered Goose v3 SQL migration files.
+//
+//go:embed *.sql
+var FS embed.FS
+
+// MigrationAdvisoryLockID serializes concurrent migrations across replicas and tests.
+const MigrationAdvisoryLockID int64 = 892374823974
+
+func withLock(ctx context.Context, db *sql.DB, fn func(lockCtx context.Context) error) error {
+	lockCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	conn, err := db.Conn(lockCtx)
+	if err != nil {
+		return fmt.Errorf("acquire conn for migration lock: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		var locked bool
+		if err := conn.QueryRowContext(
+			lockCtx,
+			"SELECT pg_try_advisory_lock($1)",
+			MigrationAdvisoryLockID,
+		).Scan(&locked); err != nil {
+			return fmt.Errorf("acquire migration advisory lock: %w", err)
+		}
+
+		if locked {
+			break
+		}
+
+		select {
+		case <-lockCtx.Done():
+			return fmt.Errorf("acquire migration advisory lock: %w", lockCtx.Err())
+		case <-ticker.C:
+		}
+	}
+
+	defer func() {
+		_, _ = conn.ExecContext(
+			context.Background(),
+			"SELECT pg_advisory_unlock($1)",
+			MigrationAdvisoryLockID,
+		)
+	}()
+
+	if err := goose.SetDialect("postgres"); err != nil {
+		return fmt.Errorf("set goose dialect: %w", err)
+	}
+
+	goose.SetBaseFS(FS)
+
+	return fn(lockCtx)
+}
+
+// Up applies all pending Goose (and River, when enabled) migrations under advisory lock.
+func Up(ctx context.Context, db *sql.DB) error {
+	return withLock(ctx, db, func(lockCtx context.Context) error {
+		if err := goose.UpContext(lockCtx, db, "."); err != nil {
+			return fmt.Errorf("apply goose migrations: %w", err)
+		}
+[[- if .WithJobs]]
+
+		riverMigrator, err := rivermigrate.New(riverdatabasesql.New(db), nil)
+		if err != nil {
+			return fmt.Errorf("init river migrator: %w", err)
+		}
+
+		if _, err := riverMigrator.Migrate(lockCtx, rivermigrate.DirectionUp, nil); err != nil {
+			return fmt.Errorf("apply river migrations: %w", err)
+		}
+[[- end]]
+
+		return nil
+	})
+}
+
+// UpTo applies migrations up to and including version.
+func UpTo(ctx context.Context, db *sql.DB, version int64) error {
+	return withLock(ctx, db, func(lockCtx context.Context) error {
+		return goose.UpToContext(lockCtx, db, ".", version)
+	})
+}
+
+// Down rolls back the single most recent Goose migration.
+func Down(ctx context.Context, db *sql.DB) error {
+	return withLock(ctx, db, func(lockCtx context.Context) error {
+		return goose.DownContext(lockCtx, db, ".")
+	})
+}
+
+// DownTo rolls back migrations newer than version.
+func DownTo(ctx context.Context, db *sql.DB, version int64) error {
+	return withLock(ctx, db, func(lockCtx context.Context) error {
+		return goose.DownToContext(lockCtx, db, ".", version)
+	})
+}
+
+// Reset rolls back to version 0 and reapplies all migrations.
+func Reset(ctx context.Context, db *sql.DB) error {
+	return withLock(ctx, db, func(lockCtx context.Context) error {
+		if err := goose.ResetContext(lockCtx, db, "."); err != nil {
+			return fmt.Errorf("reset migrations: %w", err)
+		}
+
+		if err := goose.UpContext(lockCtx, db, "."); err != nil {
+			return fmt.Errorf("reapply migrations: %w", err)
+		}
+
+		return nil
+	})
+}
+
+// Version returns the highest currently applied Goose migration version.
+func Version(ctx context.Context, db *sql.DB) (int64, error) {
+	var version int64
+	err := withLock(ctx, db, func(lockCtx context.Context) error {
+		v, err := goose.GetDBVersionContext(lockCtx, db)
+		if err != nil {
+			return err
+		}
+
+		version = v
+
+		return nil
+	})
+
+	return version, err
+}
+
+// UpURL opens connStr, runs Up, and closes the handle.
+func UpURL(ctx context.Context, connStr string) error {
+	db, err := sql.Open("pgx", connStr)
+	if err != nil {
+		return fmt.Errorf("open sql conn: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	return Up(ctx, db)
+}

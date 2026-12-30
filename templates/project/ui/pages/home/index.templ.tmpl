@@ -1,0 +1,136 @@
+package home
+
+import (
+	"[[.ModulePath]]/internal/assets"
+	"[[.ModulePath]]/ui/components"
+	"[[.ModulePath]]/ui/layouts"
+)
+
+templ Index() {
+	@layouts.App("Home") {
+		<div class="space-y-10">
+			<section class="py-10 sm:py-16 lg:py-20">
+				<div class="mx-auto max-w-3xl space-y-6 text-center">
+					<img src={ assets.Path(ctx, "/static/images/brand/logo.webp") } alt="[[.Name]] mascot" class="mx-auto size-24 object-contain sm:size-28"/>
+					<div class="inline-flex items-center gap-2 rounded-md border border-base-300 bg-base-100 px-3 py-1 text-xs font-bold tracking-wide text-base-content/80 uppercase">
+						@components.IconCheckmarkCircle02("size-3.5 text-base-content")
+						<span>Go 1.27 • Echo v5 • Templ • Datastar v1</span>
+					</div>
+					<h1 class="font-display text-4xl font-extrabold tracking-tight text-base-content sm:text-5xl lg:text-6xl">
+						[[.Name]]
+					</h1>
+					<p class="mx-auto max-w-2xl text-base/relaxed text-base-content/70 sm:text-lg">
+						Production-grade full-stack Go foundation powered by PostgreSQL 18, type-safe sqlc,
+						advisory-locked Goose migrations, K-sortable TypeIDs, DaisyUI v5, Tailwind CSS v4,
+						pure-Go esbuild, and Air live reload.
+					</p>
+					<div class="flex flex-wrap items-center justify-center gap-3 pt-2">
+						[[- if .WithAuth]]
+						<a href="/register" class="btn btn-primary px-6">Create account</a>
+						<a href="/login" class="btn btn-outline px-6">Sign in</a>
+						[[- end]]
+						[[- if .WithAdmin]]
+						<a href="/admin" class="btn btn-neutral px-5">
+							@components.IconShield01("size-4")
+							<span>Admin Console</span>
+						</a>
+						[[- end]]
+						<a href="/healthz" class="btn rounded-lg btn-ghost px-5 text-base-content/75 hover:bg-base-200 hover:text-base-content">System Health</a>
+					</div>
+				</div>
+			</section>
+			<section class="grid grid-cols-2 divide-y divide-base-300 stats-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+				<div class="p-5 text-center sm:text-left">
+					<div class="text-[11px] font-bold tracking-wider text-base-content/55 uppercase">Runtime</div>
+					<div class="mt-1 font-display text-2xl font-extrabold text-base-content">Go 1.27+</div>
+					<div class="mt-0.5 text-xs text-base-content/60">Single static binary</div>
+				</div>
+				<div class="p-5 text-center sm:text-left">
+					<div class="text-[11px] font-bold tracking-wider text-base-content/55 uppercase">Primary Keys</div>
+					<div class="mt-1 font-display text-2xl font-extrabold text-base-content">TypeID</div>
+					<div class="mt-0.5 text-xs text-base-content/60">K-sortable prefixed IDs</div>
+				</div>
+				<div class="p-5 text-center sm:text-left">
+					<div class="text-[11px] font-bold tracking-wider text-base-content/55 uppercase">Hypermedia</div>
+					<div class="mt-1 font-display text-2xl font-extrabold text-base-content">Datastar v1</div>
+					<div class="mt-0.5 text-xs text-base-content/60">Finite SSE &amp; View Transitions</div>
+				</div>
+				<div class="p-5 text-center sm:text-left">
+					<div class="text-[11px] font-bold tracking-wider text-base-content/55 uppercase">Database</div>
+					<div class="mt-1 font-display text-2xl font-extrabold text-base-content">PG 18</div>
+					<div class="mt-0.5 text-xs text-base-content/60">sqlc + Goose advisory locks</div>
+				</div>
+			</section>
+			<section class="space-y-4">
+				<div class="flex items-end justify-between gap-4">
+					<div>
+						<span class="text-xs font-bold tracking-wider text-base-content/55 uppercase">Architecture</span>
+						<h2 class="mt-1 font-display text-2xl font-bold text-base-content">Production modules wired out of the box</h2>
+					</div>
+				</div>
+				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+					<div class="card-surface p-6 text-left">
+						<div class="icon-tile icon-tile-primary mb-4 size-10">
+							@components.IconDatabase01("size-5")
+						</div>
+						<h3 class="font-display text-base font-bold text-base-content">PostgreSQL 18 &amp; sqlc</h3>
+						<p class="mt-1.5 text-sm/relaxed text-base-content/70">
+							Reflection-free typed queries over pgx/v5, advisory-locked Goose v3 migrations, and reusable Testcontainers.
+						</p>
+					</div>
+					<div class="card-surface p-6 text-left">
+						<div class="icon-tile icon-tile-info mb-4 size-10">
+							@components.IconFlash("size-5")
+						</div>
+						<h3 class="font-display text-base font-bold text-base-content">Datastar v1 &amp; Go esbuild</h3>
+						<p class="mt-1.5 text-sm/relaxed text-base-content/70">
+							Live SSE form validation, native CSS MPA View Transitions, Speculation Rules, and content-hashed asset manifests.
+						</p>
+					</div>
+					<div class="card-surface p-6 text-left">
+						<div class="icon-tile icon-tile-warning mb-4 size-10">
+							@components.IconShield01("size-5")
+						</div>
+						<h3 class="font-display text-base font-bold text-base-content">Hardened Security</h3>
+						<p class="mt-1.5 text-sm/relaxed text-base-content/70">
+							Per-request CSP nonces, stdlib CSRF protection, PostgreSQL rate limiting, and fail-closed production config.
+						</p>
+					</div>
+					[[- if .WithAuth]]
+					<div class="card-surface p-6 text-left">
+						<div class="icon-tile icon-tile-primary mb-4 size-10">
+							@components.IconUserMultiple02("size-5")
+						</div>
+						<h3 class="font-display text-base font-bold text-base-content">Auth &amp; Casbin v3 RBAC</h3>
+						<p class="mt-1.5 text-sm/relaxed text-base-content/70">
+							Argon2id passwords, rotating PostgreSQL sessions, OWASP lifetimes, and lock-free O(1) role policies.
+						</p>
+					</div>
+					[[- end]]
+					[[- if .WithJobs]]
+					<div class="card-surface p-6 text-left">
+						<div class="icon-tile icon-tile-info mb-4 size-10">
+							@components.IconTask01("size-5")
+						</div>
+						<h3 class="font-display text-base font-bold text-base-content">River Background Jobs</h3>
+						<p class="mt-1.5 text-sm/relaxed text-base-content/70">
+							Transactional PostgreSQL job queues, periodic maintenance workers, and embedded RiverUI observability.
+						</p>
+					</div>
+					[[- end]]
+					[[- if .WithEmail]]
+					<div class="card-surface p-6 text-left">
+						<div class="icon-tile icon-tile-neutral mb-4 size-10">
+							@components.IconMail01("size-5")
+						</div>
+						<h3 class="font-display text-base font-bold text-base-content">Transactional Email &amp; Mailpit</h3>
+						<p class="mt-1.5 text-sm/relaxed text-base-content/70">
+							Resend and SMTP delivery with live local Mailpit inbox inspection during development.
+						</p>
+					</div>
+					[[- end]]
+				</div>
+			</section>
+		</div>
+	}
+}

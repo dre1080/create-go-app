@@ -1,0 +1,105 @@
+package components
+
+import "fmt"
+
+type DeactivateModalProps struct {
+	ID        string
+	ActionURL string
+	GraceDays int
+}
+
+func deactivateAction(u string) string {
+	if u == "" {
+		return "/account/deactivate/request"
+	}
+
+	return u
+}
+
+func deactivateGraceDays(days int) int {
+	if days <= 0 {
+		return 30
+	}
+
+	return days
+}
+
+templ DeactivateModalFeedback(modalID, errMsg, successMsg string) {
+	<div
+		id={ modalID + "-feedback" }
+		aria-live="polite"
+		data-open={ feedbackOpenAttr(errMsg != "" || successMsg != "") }
+		class="feedback-collapse"
+	>
+		<div class="feedback-collapse-inner">
+			if errMsg != "" {
+				<div role="alert" class="alert rounded-xl border border-error/30 text-xs font-medium alert-error">
+					<span>{ errMsg }</span>
+				</div>
+			} else if successMsg != "" {
+				<div role="alert" class="alert rounded-xl border border-success/30 text-xs font-medium alert-success">
+					<span>{ successMsg }</span>
+				</div>
+			}
+		</div>
+	</div>
+}
+
+templ DeactivateModal(p DeactivateModalProps) {
+	<dialog
+		id={ p.ID }
+		class="modal modal-bottom sm:modal-middle"
+		data-signals={ fmt.Sprintf("{ _confirmText: '', _modalId: %q, _deactBusy: false }", p.ID) }
+	>
+		<div class="modal-box max-w-md space-y-4 rounded-2xl border border-base-300 bg-base-200 p-6 text-base-content">
+			<div class="space-y-2">
+				<span class="badge badge-soft text-[11px] font-bold tracking-wider uppercase badge-error">
+					Two-Step Confirmation
+				</span>
+				<h3 class="font-display text-lg font-bold text-base-content">Deactivate account</h3>
+				<ol class="list-decimal space-y-1.5 pl-4 text-xs/relaxed text-base-content/75">
+					<li>Type <strong class="font-mono text-error">DEACTIVATE</strong> below to receive a 24-hour confirmation email.</li>
+					<li>Confirm via email to begin your <strong>{ fmt.Sprintf("%d-day grace period", deactivateGraceDays(p.GraceDays)) }</strong>.</li>
+					<li>Reminders arrive at <strong>15, 7, and 1 day</strong> left. Sign in anytime before expiry to restore automatically.</li>
+				</ol>
+			</div>
+			@DeactivateModalFeedback(p.ID, "", "")
+			<div class="space-y-4">
+				<fieldset class="fieldset w-full space-y-1.5">
+					<legend class="fieldset-legend py-0 text-xs font-semibold tracking-wider text-base-content/75 uppercase">
+						Type <span class="mx-1 font-mono font-bold text-error">DEACTIVATE</span> to confirm
+					</legend>
+					<input
+						type="text"
+						data-bind="_confirmText"
+						data-attr:readonly="$_deactBusy"
+						placeholder="DEACTIVATE"
+						autocomplete="off"
+						class="input w-full bg-base-100 font-mono text-sm text-base-content placeholder:text-base-content/40"
+					/>
+				</fieldset>
+				<div class="modal-action mt-2 flex justify-end gap-2">
+					<button
+						type="button"
+						class="btn btn-outline btn-sm"
+						data-attr:disabled="$_deactBusy"
+						data-on:click__prevent={ fmt.Sprintf("document.getElementById(%q).close()", p.ID) }
+					>Keep account</button>
+					<button
+						type="button"
+						class="btn btn-error btn-sm"
+						data-indicator="_deactBusy"
+						data-attr:disabled="$_deactBusy || $_confirmText.trim() !== 'DEACTIVATE'"
+						data-on:click__prevent={ fmt.Sprintf("@post(%q, {payload: {confirm: $_confirmText, modalId: $_modalId}})", deactivateAction(p.ActionURL)) }
+					>
+						<span data-show="!$_deactBusy">Send confirmation email</span>
+						<span data-show="$_deactBusy" style="display: none;">Sending...</span>
+					</button>
+				</div>
+			</div>
+		</div>
+		<form method="dialog" class="modal-backdrop">
+			<button aria-label="Close modal">close</button>
+		</form>
+	</dialog>
+}

@@ -1,0 +1,290 @@
+package datastar
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/a-h/templ"
+	"github.com/labstack/echo/v5"
+	sdk "github.com/starfederation/datastar-go/datastar"
+	"golang.org/x/net/html"
+)
+
+const maxHTMLBytes = 2 << 20
+
+var errResponseTooLarge = errors.New("datastar response exceeds maximum size")
+
+// IsRequest reports whether the request originated from Datastar v1.
+func IsRequest(c *echo.Context) bool {
+	return c.Request().Header.Get("Datastar-Request") == "true"
+}
+
+// Adapt converts buffered HTML responses and redirects into finite Datastar v1 SSE
+// responses with native View Transitions enabled on main-content swaps.
+func Adapt(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		if !IsRequest(c) {
+			return next(c)
+		}
+
+		capture := newBodyCapture(c.Response())
+		c.SetResponse(capture)
+		defer c.SetResponse(capture.under)
+
+		herr := next(c)
+		c.SetResponse(capture.under)
+
+		if herr != nil {
+			return herr
+		}
+
+		return adaptCaptured(c, capture)
+	}
+}
+
+func adaptCaptured(c *echo.Context, captured *bodyCapture) error {
+	status := captured.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+
+	location := captured.header.Get(echo.HeaderLocation)
+	if status >= 300 && status < 400 && location != "" {
+		copyHeaders(c.Response().Header(), captured.header)
+		c.Response().Header().Del(echo.HeaderLocation)
+
+		return Redirect(c, location)
+	}
+
+	if !strings.HasPrefix(captured.header.Get(echo.HeaderContentType), echo.MIMETextHTML) {
+		return captured.flush()
+	}
+
+	if status >= 400 && status != http.StatusUnprocessableEntity {
+		return captured.flush()
+	}
+
+	fragment, ok, err := extractMain(captured.buf.Bytes())
+	if err != nil {
+		return err
+	}
+
+	if !ok {
+		return captured.flush()
+	}
+
+	copyHeaders(c.Response().Header(), captured.header)
+
+	return Fragment(c, fragment, "main", true)
+}
+
+// Fragment writes a finite datastar-patch-elements SSE event, optionally using View Transitions.
+func Fragment(c *echo.Context, markup []byte, selector string, useViewTransitions bool) error {
+	if len(markup) > maxHTMLBytes {
+		return errResponseTooLarge
+	}
+
+	return writeSSE(c, func(sse *sdk.ServerSentEventGenerator) error {
+		var opts []sdk.PatchElementOption
+		if selector != "" {
+			opts = append(opts, sdk.WithSelector(selector))
+		}
+
+		if useViewTransitions {
+			opts = append(opts, sdk.WithUseViewTransitions(true))
+		}
+
+		return sse.PatchElements(string(markup), opts...)
+	})
+}
+
+// Render renders a Templ component as a finite Datastar SSE element patch.
+func Render(c *echo.Context, ctx context.Context, comp templ.Component, selector string) error {
+	var buf bytes.Buffer
+	if err := comp.Render(ctx, &buf); err != nil {
+		return fmt.Errorf("render datastar component: %w", err)
+	}
+
+	return Fragment(c, buf.Bytes(), selector, false)
+}
+
+// Signals sends a finite datastar-patch-signals SSE event.
+func Signals(c *echo.Context, payload []byte) error {
+	return writeSSE(c, func(sse *sdk.ServerSentEventGenerator) error {
+		return sse.PatchSignals(payload)
+	})
+}
+
+// ReplaceURL updates the browser address bar without adding a history entry.
+func ReplaceURL(c *echo.Context, target url.URL) error {
+	return writeSSE(c, func(sse *sdk.ServerSentEventGenerator) error {
+		return sse.ReplaceURL(target)
+	})
+}
+
+// Redirect navigates the browser via Datastar SSE script execution.
+func Redirect(c *echo.Context, location string) error {
+	trimmed := strings.TrimSpace(location)
+	if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.Contains(trimmed, `\`) {
+		return fmt.Errorf("unsafe redirect target %q", location)
+	}
+
+	encoded, err := json.Marshal(trimmed, jsontext.EscapeForHTML(true))
+	if err != nil {
+		return fmt.Errorf("encode redirect target: %w", err)
+	}
+
+	return writeSSE(c, func(sse *sdk.ServerSentEventGenerator) error {
+		return sse.ExecuteScript("window.location.assign(" + string(encoded) + ");")
+	})
+}
+
+func writeSSE(c *echo.Context, fn func(sse *sdk.ServerSentEventGenerator) error) error {
+	req, err := http.NewRequestWithContext(c.Request().Context(), http.MethodPost, "/", http.NoBody)
+	if err != nil {
+		return err
+	}
+
+	w := &sseBufferWriter{header: make(http.Header), maxBytes: maxHTMLBytes}
+	sse := sdk.NewSSE(w, req)
+
+	if err := fn(sse); err != nil {
+		return fmt.Errorf("write datastar event: %w", err)
+	}
+
+	if w.err != nil {
+		return w.err
+	}
+
+	h := c.Response().Header()
+	h.Set(echo.HeaderContentType, "text/event-stream; charset=utf-8")
+	h.Set(echo.HeaderCacheControl, "no-store")
+	h.Set("X-Accel-Buffering", "no")
+
+	return c.Blob(http.StatusOK, "text/event-stream; charset=utf-8", w.buf.Bytes())
+}
+
+func copyHeaders(dst, src http.Header) {
+	for key, values := range src {
+		canonical := http.CanonicalHeaderKey(key)
+		if canonical == "Set-Cookie" || canonical == "Vary" {
+			for _, v := range values {
+				dst.Add(canonical, v)
+			}
+
+			continue
+		}
+
+		dst[canonical] = append([]string(nil), values...)
+	}
+}
+
+type bodyCapture struct {
+	under  http.ResponseWriter
+	header http.Header
+	buf    bytes.Buffer
+	status int
+	wrote  bool
+}
+
+func newBodyCapture(under http.ResponseWriter) *bodyCapture {
+	return &bodyCapture{under: under, header: make(http.Header)}
+}
+
+func (b *bodyCapture) Header() http.Header { return b.header }
+
+func (*bodyCapture) Flush() {}
+
+func (b *bodyCapture) WriteHeader(status int) {
+	if !b.wrote {
+		b.status = status
+		b.wrote = true
+	}
+}
+
+func (b *bodyCapture) Write(p []byte) (int, error) {
+	if !b.wrote {
+		b.status = http.StatusOK
+		b.wrote = true
+	}
+
+	if b.buf.Len()+len(p) > maxHTMLBytes {
+		return 0, errResponseTooLarge
+	}
+
+	return b.buf.Write(p)
+}
+
+func (b *bodyCapture) flush() error {
+	copyHeaders(b.under.Header(), b.header)
+
+	status := b.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+
+	b.under.WriteHeader(status)
+	_, err := b.under.Write(b.buf.Bytes())
+
+	return err
+}
+
+type sseBufferWriter struct {
+	header   http.Header
+	buf      bytes.Buffer
+	maxBytes int
+	err      error
+}
+
+func (w *sseBufferWriter) Header() http.Header { return w.header }
+func (*sseBufferWriter) WriteHeader(int)       {}
+func (*sseBufferWriter) Flush()                {}
+
+func (w *sseBufferWriter) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.maxBytes {
+		w.err = errResponseTooLarge
+		return 0, errResponseTooLarge
+	}
+
+	return w.buf.Write(p)
+}
+
+func extractMain(doc []byte) ([]byte, bool, error) {
+	root, err := html.Parse(bytes.NewReader(doc))
+	if err != nil {
+		return nil, false, err
+	}
+
+	node := findMain(root)
+	if node == nil {
+		return nil, false, nil
+	}
+
+	var out bytes.Buffer
+	if err := html.Render(&out, node); err != nil {
+		return nil, false, err
+	}
+
+	return out.Bytes(), true, nil
+}
+
+func findMain(n *html.Node) *html.Node {
+	if n.Type == html.ElementNode && n.Data == "main" {
+		return n
+	}
+
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		if match := findMain(child); match != nil {
+			return match
+		}
+	}
+
+	return nil
+}

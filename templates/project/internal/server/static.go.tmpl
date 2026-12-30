@@ -1,0 +1,88 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"net/http"
+	"strings"
+
+	"github.com/labstack/echo/v5"
+
+	[[.PkgName]] "[[.ModulePath]]"
+	"[[.ModulePath]]/internal/assets"
+	"[[.ModulePath]]/internal/config"
+)
+
+func buildEmbeddedETags(fsys fs.FS) map[string]string {
+	etags := make(map[string]string)
+	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+
+		data, readErr := fs.ReadFile(fsys, p)
+		if readErr != nil {
+			return nil
+		}
+
+		sum := sha256.Sum256(data)
+		etags["/"+strings.TrimPrefix(p, "/")] = `"` + hex.EncodeToString(sum[:8]) + `"`
+
+		return nil
+	})
+
+	return etags
+}
+
+func registerStatic(app *echo.Echo, cfg config.Config) {
+	assets.RegisterEmbeddedFS([[.PkgName]].EmbeddedStatic)
+
+	var etags map[string]string
+	if cfg.IsProductionLike() {
+		if sfs := assets.StaticFS(); sfs != nil {
+			etags = buildEmbeddedETags(sfs)
+		}
+	}
+
+	cacheControl := func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			path := c.Request().URL.Path
+			rel := strings.TrimPrefix(path, "/static")
+
+			if strings.HasSuffix(strings.ToLower(rel), ".go") || strings.HasPrefix(rel, "/.") {
+				return echo.ErrNotFound
+			}
+
+			if tag, ok := etags[rel]; ok {
+				c.Response().Header().Set("ETag", tag)
+
+				if c.Request().Header.Get("If-None-Match") == tag {
+					return c.NoContent(http.StatusNotModified)
+				}
+			}
+
+			if cfg.IsProductionLike() {
+				if strings.Contains(path, "/chunks/") || strings.Contains(path, "/files/") ||
+					strings.HasPrefix(path, "/static/fonts/") {
+					c.Response().
+						Header().
+						Set(echo.HeaderCacheControl, "public, max-age=31536000, immutable")
+				} else {
+					c.Response().Header().Set(echo.HeaderCacheControl, "public, max-age=86400")
+				}
+			} else {
+				c.Response().Header().Set(echo.HeaderCacheControl, "no-cache, must-revalidate")
+			}
+
+			return next(c)
+		}
+	}
+
+	if cfg.IsProductionLike() {
+		app.StaticFS("/static", assets.StaticFS(), cacheControl)
+		return
+	}
+
+	app.Static("/static", "static", cacheControl)
+}

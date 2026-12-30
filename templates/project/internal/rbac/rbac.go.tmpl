@@ -1,0 +1,159 @@
+package rbac
+
+import (
+	_ "embed"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/casbin/casbin/v3"
+	"github.com/casbin/casbin/v3/model"
+	stringadapter "github.com/casbin/casbin/v3/persist/string-adapter"
+)
+
+//go:embed model.conf
+var modelConf string
+
+//go:embed policy.csv
+var policyCSV string
+
+// Role is the canonical RBAC role identifier persisted in users.role.
+type Role string
+
+const (
+	// RoleUser is a standard authenticated end user.
+	RoleUser Role = "user"
+	// RoleStaff is internal operational staff reporting to admins.
+	RoleStaff Role = "staff"
+	// RoleAdmin manages users, staff, and audit logs.
+	RoleAdmin Role = "admin"
+	// RoleSuperAdmin grants every capability including system jobs and settings.
+	RoleSuperAdmin Role = "super_admin"
+)
+
+// Object identifies a protected resource domain evaluated by Casbin v3.
+type Object string
+
+const (
+	ObjDashboard      Object = "dashboard"
+	ObjProfile        Object = "profile"
+	ObjAdminConsole   Object = "admin:console"
+	ObjAdminUsers     Object = "admin:users"
+	ObjAdminStaff     Object = "admin:staff"
+	ObjAdminAudit     Object = "admin:audit"
+	ObjSystemJobs     Object = "system:jobs"
+	ObjSystemSettings Object = "system:settings"
+)
+
+// Action identifies an operation attempted against an Object.
+type Action string
+
+const (
+	ActRead   Action = "read"
+	ActWrite  Action = "write"
+	ActManage Action = "manage"
+)
+
+var (
+	allRoles   = []Role{RoleUser, RoleStaff, RoleAdmin, RoleSuperAdmin}
+	allObjects = []Object{
+		ObjDashboard, ObjProfile, ObjAdminConsole, ObjAdminUsers,
+		ObjAdminStaff, ObjAdminAudit, ObjSystemJobs, ObjSystemSettings,
+	}
+	allActions = []Action{ActRead, ActWrite, ActManage}
+
+	defaultOnce sync.Once
+	defaultAuth *Authorizer
+	defaultErr  error
+)
+
+// Authorizer evaluates RBAC policies via a precomputed lock-free O(1) matrix backed by Casbin v3.
+type Authorizer struct {
+	matrix map[Role]map[Object]map[Action]bool
+}
+
+// DefaultAuthorizer returns the process-wide precomputed Authorizer.
+func DefaultAuthorizer() (*Authorizer, error) {
+	defaultOnce.Do(func() {
+		defaultAuth, defaultErr = NewAuthorizer(modelConf, policyCSV)
+	})
+
+	return defaultAuth, defaultErr
+}
+
+// NewAuthorizer builds an isolated lock-free Authorizer from Casbin v3 model and CSV policy text.
+func NewAuthorizer(modelText, policyText string) (*Authorizer, error) {
+	m, err := model.NewModelFromString(modelText)
+	if err != nil {
+		return nil, fmt.Errorf("load casbin model: %w", err)
+	}
+
+	e, err := casbin.NewEnforcer(m, stringadapter.NewAdapter(policyText))
+	if err != nil {
+		return nil, fmt.Errorf("init casbin enforcer: %w", err)
+	}
+
+	matrix := make(map[Role]map[Object]map[Action]bool, len(allRoles))
+	for _, r := range allRoles {
+		objMap := make(map[Object]map[Action]bool, len(allObjects))
+		for _, o := range allObjects {
+			actMap := make(map[Action]bool, len(allActions))
+			for _, a := range allActions {
+				allowed, enforceErr := e.Enforce(string(r), string(o), string(a))
+				if enforceErr == nil && allowed {
+					actMap[a] = true
+				}
+			}
+
+			objMap[o] = actMap
+		}
+
+		matrix[r] = objMap
+	}
+
+	return &Authorizer{matrix: matrix}, nil
+}
+
+// Can reports whether role may perform act on obj. Unknown inputs always fail closed.
+func (a *Authorizer) Can(role Role, obj Object, act Action) bool {
+	if a == nil || !role.IsValid() || obj == "" || act == "" {
+		return false
+	}
+
+	return a.matrix[role][obj][act]
+}
+
+// ParseRole trims and parses an ASCII case-insensitive Role.
+func ParseRole(value string) (Role, bool) {
+	switch role := Role(strings.ToLower(strings.TrimSpace(value))); role {
+	case RoleUser, RoleStaff, RoleAdmin, RoleSuperAdmin:
+		return role, true
+	default:
+		return "", false
+	}
+}
+
+// IsValid reports whether r is a recognized canonical Role constant.
+func (r Role) IsValid() bool {
+	switch r {
+	case RoleUser, RoleStaff, RoleAdmin, RoleSuperAdmin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Can evaluates whether r is permitted to perform act on obj.
+func (r Role) Can(obj Object, act Action) bool {
+	az, err := DefaultAuthorizer()
+	if err != nil {
+		return false
+	}
+
+	return az.Can(r, obj, act)
+}
+
+// IsPrivileged reports whether r requires privileged OWASP session lifetimes.
+func (r Role) IsPrivileged() bool {
+	return r == RoleStaff || r == RoleAdmin || r == RoleSuperAdmin
+}

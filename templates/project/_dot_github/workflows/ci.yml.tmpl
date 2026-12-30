@@ -1,0 +1,162 @@
+name: CI[[if .WithKamal]] & Kamal Deploy[[end]]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    name: Test & Build Assets
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: [[.DBName]]_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: "postgres://postgres:postgres@localhost:5432/[[.DBName]]_test?sslmode=disable"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile || bun install
+
+      - name: Generate icons, Templ & assert zero codegen drift
+        run: |
+          go generate ./ui/components
+          go tool templ generate
+          go tool sqlc generate
+          if [ -n "$(git status --porcelain -- 'ui/components/icons.templ' '*_templ.go' 'internal/database/*.sql.go' 'internal/database/models.go' 'internal/database/querier.go' 'internal/database/db.go')" ]; then
+            echo "Generated code is out of date. Run 'make check-generated' and commit the diff."
+            git status --porcelain
+            exit 1
+          fi
+
+      - name: Build production frontend assets
+        run: go run ./cmd/[[.AppSlug]] assets build
+
+      - name: Apply database migrations
+        run: go run ./cmd/[[.AppSlug]] migrate
+        env:
+          APP_ENV: test
+          SESSION_SECRET_KEY: "ci-test-session-secret-key-at-least-32-bytes"
+
+      - name: Run JS unit tests
+        run: bun test assets/js
+
+      - name: Run Go tests with race detector
+        run: go tool gotestsum --format github-actions -- -race ./...
+        env:
+          APP_ENV: test
+          PORT: [[.Port]]
+          SKIP_CONTAINERS: "true"
+
+  lint:
+    name: Lint, Vet & Vuln
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile || bun install
+
+      - name: Generate icons & Templ
+        run: go generate ./ui/components && go tool templ generate
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+          args: --timeout=5m
+
+      - name: ESLint (JS, Templ & Tailwind v4)
+        run: bun run lint
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: NilAway
+        run: go run go.uber.org/nilaway/cmd/nilaway@latest -include-pkgs="[[.ModulePath]]" -test=false ./...
+[[- if .WithTenantRLS]]
+
+      - name: Enforce tenant RLS boundary (no raw database.New in handlers)
+        run: |
+          if grep -rn "database\.New(" internal/handlers --include='*.go' | grep -v '_test.go'; then
+            echo "::error::Handlers must access data through tenant.DB (WithTenantTx / WithAdminBypassTx), never raw database.New()."
+            exit 1
+          fi
+[[- end]]
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+[[- if .WithKamal]]
+
+  deploy:
+    name: Deploy with Kamal
+    needs: [test, lint]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Install Kamal
+        run: gem install kamal -v '>= 2.12'
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+      - name: Configure SSH known hosts
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Write Kamal secrets
+        env:
+          KAMAL_SECRETS: ${{ secrets.KAMAL_SECRETS }}
+        run: |
+          mkdir -p .kamal
+          printf '%s\n' "$KAMAL_SECRETS" > .kamal/secrets
+          chmod 600 .kamal/secrets
+      - name: Deploy with Kamal
+        run: kamal deploy
+        env:
+          APP_ENV: production
+          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME || github.actor }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD || secrets.GITHUB_TOKEN }}
+[[- end]]

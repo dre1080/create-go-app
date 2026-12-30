@@ -1,0 +1,171 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+)
+
+var msIssuerPattern = regexp.MustCompile(
+	`^https://login\.microsoftonline\.com/[0-9a-fA-F-]+/v2\.0$`,
+)
+
+// OAuthProfile represents verified identity claims returned by an OIDC provider.
+type OAuthProfile struct {
+	Provider  string
+	Subject   string
+	Email     string
+	FullName  string
+	AvatarURL string
+	Verified  bool
+}
+
+// OIDCProvider implements PKCE + nonce OIDC login (Google, Microsoft Entra ID, etc.).
+type OIDCProvider struct {
+	name          string
+	oauthCfg      oauth2.Config
+	verifier      *oidc.IDTokenVerifier
+	microsoftMode bool
+}
+
+// NewOIDCProvider discovers an OIDC provider. Returns (nil, nil) if credentials are empty.
+func NewOIDCProvider(
+	ctx context.Context,
+	name, issuerURL, clientID, clientSecret, redirectURL string,
+	microsoftCommon bool,
+) (*OIDCProvider, error) {
+	if strings.TrimSpace(clientID) == "" || strings.TrimSpace(clientSecret) == "" {
+		return nil, nil
+	}
+
+	discoverCtx := ctx
+	if microsoftCommon {
+		discoverCtx = oidc.InsecureIssuerURLContext(
+			ctx,
+			"https://login.microsoftonline.com/{tenantid}/v2.0",
+		)
+	}
+
+	provider, err := oidc.NewProvider(discoverCtx, issuerURL)
+	if err != nil {
+		return nil, fmt.Errorf("discover oidc %s: %w", name, err)
+	}
+
+	return &OIDCProvider{
+		name: name,
+		oauthCfg: oauth2.Config{
+			ClientID:     clientID,
+			ClientSecret: clientSecret,
+			RedirectURL:  redirectURL,
+			Endpoint:     provider.Endpoint(),
+			Scopes:       []string{oidc.ScopeOpenID, "profile", "email"},
+		},
+		verifier: provider.Verifier(&oidc.Config{
+			ClientID:        clientID,
+			SkipIssuerCheck: microsoftCommon,
+		}),
+		microsoftMode: microsoftCommon,
+	}, nil
+}
+
+// Name returns the provider identifier.
+func (p *OIDCProvider) Name() string { return p.name }
+
+// AuthURL builds a PKCE S256 + nonce authorization URL.
+func (p *OIDCProvider) AuthURL() (authURL, state, verifier, nonce string, err error) {
+	state, err = randomBase64URL(24)
+	if err != nil {
+		return "", "", "", "", err
+	}
+
+	nonce, err = randomBase64URL(24)
+	if err != nil {
+		return "", "", "", "", err
+	}
+
+	verifier = oauth2.GenerateVerifier()
+	authURL = p.oauthCfg.AuthCodeURL(
+		state,
+		oauth2.S256ChallengeOption(verifier),
+		oidc.Nonce(nonce),
+	)
+
+	return authURL, state, verifier, nonce, nil
+}
+
+// Exchange exchanges code with PKCE verifier and verifies id_token nonce and nOAuth claims.
+func (p *OIDCProvider) Exchange(
+	ctx context.Context,
+	code, pkceVerifier, expectedNonce string,
+) (OAuthProfile, error) {
+	tok, err := p.oauthCfg.Exchange(ctx, code, oauth2.VerifierOption(pkceVerifier))
+	if err != nil {
+		return OAuthProfile{}, fmt.Errorf("exchange %s code: %w", p.name, err)
+	}
+
+	rawIDToken, ok := tok.Extra("id_token").(string)
+	if !ok || rawIDToken == "" {
+		return OAuthProfile{}, fmt.Errorf("%s token response missing id_token", p.name)
+	}
+
+	idToken, err := p.verifier.Verify(ctx, rawIDToken)
+	if err != nil {
+		return OAuthProfile{}, fmt.Errorf("verify %s id_token: %w", p.name, err)
+	}
+
+	if p.microsoftMode && !msIssuerPattern.MatchString(idToken.Issuer) {
+		return OAuthProfile{}, fmt.Errorf("unexpected microsoft issuer %q", idToken.Issuer)
+	}
+
+	if expectedNonce != "" && idToken.Nonce != expectedNonce {
+		return OAuthProfile{}, fmt.Errorf("%s oidc nonce mismatch", p.name)
+	}
+
+	var claims struct {
+		Subject           string `json:"sub"`
+		Email             string `json:"email"`
+		PreferredUsername string `json:"preferred_username"`
+		EmailVerified     bool   `json:"email_verified"`
+		XmsEdov           bool   `json:"xms_edov"`
+		Name              string `json:"name"`
+		Picture           string `json:"picture"`
+	}
+	if err := idToken.Claims(&claims); err != nil {
+		return OAuthProfile{}, fmt.Errorf("decode %s claims: %w", p.name, err)
+	}
+
+	email := strings.ToLower(strings.TrimSpace(claims.Email))
+	if email == "" && p.microsoftMode {
+		email = strings.ToLower(strings.TrimSpace(claims.PreferredUsername))
+	}
+
+	// SECURITY (nOAuth): Require xms_edov=true before trusting multi-tenant Entra email claims.
+	verified := claims.EmailVerified
+	if p.microsoftMode {
+		verified = claims.Email != "" && claims.XmsEdov
+	}
+
+	return OAuthProfile{
+		Provider:  p.name,
+		Subject:   claims.Subject,
+		Email:     email,
+		FullName:  strings.TrimSpace(claims.Name),
+		AvatarURL: strings.TrimSpace(claims.Picture),
+		Verified:  verified,
+	}, nil
+}
+
+func randomBase64URL(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}

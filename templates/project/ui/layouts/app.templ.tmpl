@@ -1,0 +1,157 @@
+package layouts
+
+import (
+	"context"
+
+	"[[.ModulePath]]/internal/assets"
+	"[[.ModulePath]]/internal/flash"
+	"[[.ModulePath]]/ui/components"
+)
+
+type ctxKey string
+
+const (
+	PathContextKey      ctxKey = "path"
+	AuthContextKey      ctxKey = "authenticated"
+	UserNameContextKey  ctxKey = "user_name"
+	UserEmailContextKey ctxKey = "user_email"
+	UserRoleContextKey  ctxKey = "user_role"
+	FlashContextKey     ctxKey = "flash"
+	DevToolsContextKey  ctxKey = "dev_tools"
+)
+
+// DevTools carries local development dashboard URLs exposed in the navbar.
+type DevTools struct {
+	MailpitURL string
+	MinioURL   string
+}
+
+func isAuthenticated(ctx context.Context) bool {
+	v, _ := ctx.Value(AuthContextKey).(bool)
+	return v
+}
+
+func currentFlash(ctx context.Context) (flash.Message, bool) {
+	msg, ok := ctx.Value(FlashContextKey).(flash.Message)
+	return msg, ok && msg.Text != ""
+}
+
+func currentDevTools(ctx context.Context) DevTools {
+	dt, _ := ctx.Value(DevToolsContextKey).(DevTools)
+	return dt
+}
+
+templ App(title string) {
+	<!DOCTYPE html>
+	<html lang="en" data-theme="app-dark" nonce={ templ.GetNonce(ctx) }>
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="color-scheme" content="dark light"/>
+			<title>{ title } — [[.Name]]</title>
+			<link rel="icon" type="image/svg+xml" href={ assets.Path(ctx, "/static/images/favicon.svg") }/>
+			<link rel="icon" type="image/x-icon" href={ assets.Path(ctx, "/static/images/favicon.ico") }/>
+			<link rel="icon" type="image/png" sizes="64x64" href={ assets.Path(ctx, "/static/images/favicon.png") }/>
+			<link rel="apple-touch-icon" sizes="180x180" href={ assets.Path(ctx, "/static/images/apple-touch-icon.png") }/>
+			<link rel="preload" as="font" type="font/woff2" href={ assets.Path(ctx, "/static/css/files/figtree-latin-wght-normal.woff2") } crossorigin/>
+			<link rel="stylesheet" href={ assets.Path(ctx, "/static/css/output.css") }/>
+			<script nonce={ templ.GetNonce(ctx) }>
+				(function(){try{var t=localStorage.getItem('app-theme');if(t==='app-light'||t==='app-dark'){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t==='app-dark'?'dark':'light';}}catch(e){}})();
+			</script>
+			<script type="speculationrules" nonce={ templ.GetNonce(ctx) }>
+				{"prefetch":[{"where":{"href_matches":"/*"},"eagerness":"moderate"}]}
+			</script>
+			<script type="module" nonce={ templ.GetNonce(ctx) } src={ assets.Path(ctx, "/static/js/app.js") } defer></script>
+		</head>
+		<body class="flex min-h-screen flex-col bg-base-100 font-sans text-base-content antialiased selection:bg-primary selection:text-primary-content">
+			<header class="sticky top-0 z-30 border-b border-base-300 bg-base-100/90 backdrop-blur-md">
+				<div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+					<a href="/" class="group flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-base-content">
+						@components.BrandMark("size-7 shrink-0 text-base-content transition-transform group-hover:-translate-y-0.5")
+						<span>[[.Name]]</span>
+					</a>
+					<nav class="flex items-center gap-1.5 sm:gap-2">
+						<div class="hidden items-center gap-1 md:flex">
+							[[- if .WithAdmin]]
+							<a href="/admin" class="btn gap-1.5 rounded-lg btn-ghost px-2.5 text-xs font-semibold text-base-content/75 btn-sm hover:bg-base-200 hover:text-base-content">
+								@components.IconShield01("size-3.5 text-base-content")
+								<span>Admin</span>
+							</a>
+							[[- end]]
+							[[- if .WithEmail]]
+							if currentDevTools(ctx).MailpitURL != "" {
+								<a href={ templ.SafeURL(currentDevTools(ctx).MailpitURL) } target="_blank" rel="noopener noreferrer" class="btn gap-1.5 rounded-lg btn-ghost px-2.5 text-xs font-semibold text-base-content/75 btn-sm hover:bg-base-200 hover:text-base-content">
+									@components.IconMail01("size-3.5 text-info")
+									<span>Mailpit</span>
+								</a>
+							}
+							[[- end]]
+							[[- if .WithS3]]
+							if currentDevTools(ctx).MinioURL != "" {
+								<a href={ templ.SafeURL(currentDevTools(ctx).MinioURL) } target="_blank" rel="noopener noreferrer" class="btn gap-1.5 rounded-lg btn-ghost px-2.5 text-xs font-semibold text-base-content/75 btn-sm hover:bg-base-200 hover:text-base-content">
+									@components.IconDatabase01("size-3.5 text-warning")
+									<span>MinIO</span>
+								</a>
+							}
+							[[- end]]
+							[[- if and .WithJobs .WithAdmin]]
+							<a href="/admin/system/jobs" class="btn gap-1.5 rounded-lg btn-ghost px-2.5 text-xs font-semibold text-base-content/75 btn-sm hover:bg-base-200 hover:text-base-content">
+								@components.IconTask01("size-3.5 text-base-content")
+								<span>River UI</span>
+							</a>
+							[[- end]]
+						</div>
+						<button
+							type="button"
+							aria-label="Toggle color theme"
+							data-on:click="window.toggleAppTheme && window.toggleAppTheme()"
+							class="btn btn-square rounded-lg btn-ghost text-base-content/75 btn-sm hover:bg-base-200 hover:text-base-content"
+						>
+							<span class="theme-icon-sun" aria-hidden="true">
+								@components.IconSun02("size-4")
+							</span>
+							<span class="theme-icon-moon" aria-hidden="true">
+								@components.IconMoon02("size-4")
+							</span>
+						</button>
+						[[- if .WithAuth]]
+						<span class="mx-1 hidden h-5 w-px bg-base-300 md:block" aria-hidden="true"></span>
+						if isAuthenticated(ctx) {
+							[[- if .WithAdmin]]
+							<a href="/dashboard" class="btn btn-outline btn-sm">Dashboard</a>
+							[[- end]]
+							<form method="POST" action="/logout">
+								<button type="submit" class="btn btn-ghost btn-sm">Sign out</button>
+							</form>
+						} else {
+							<a href="/login" class="btn btn-outline btn-sm">Sign in</a>
+							<a href="/register" class="btn btn-primary btn-sm">Get started</a>
+						}
+						[[- end]]
+					</nav>
+				</div>
+			</header>
+			<main class="mx-auto w-full max-w-7xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+				if msg, ok := currentFlash(ctx); ok {
+					<div class="mb-6">
+						@components.Alert(string(msg.Variant), msg.Text)
+					</div>
+				}
+				{ children... }
+			</main>
+			<footer class="border-t border-base-300 bg-base-100">
+				<div class="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-4 py-6 text-xs text-base-content/60 sm:flex-row sm:px-6 lg:px-8">
+					<div class="flex items-center gap-2 font-medium text-base-content/75">
+						<span class="font-display font-bold text-base-content">[[.Name]]</span>
+						<span aria-hidden="true">•</span>
+						<span>Go 1.27 • Echo v5 • Templ • Datastar v1 • PostgreSQL 18</span>
+					</div>
+					<div class="flex items-center gap-4">
+						<a href="/healthz" class="font-semibold text-base-content/70 hover:text-base-content">Health</a>
+						<a href="/up" class="font-semibold text-base-content/70 hover:text-base-content">Readiness</a>
+					</div>
+				</div>
+			</footer>
+		</body>
+	</html>
+}

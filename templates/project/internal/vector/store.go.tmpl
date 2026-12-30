@@ -1,0 +1,226 @@
+package vector
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	json "encoding/json/v2"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pgvector/pgvector-go"
+
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/ids"
+)
+
+const (
+	defaultEFSearch = 100
+	defaultLimit    = 10
+	maxLimit        = 100
+)
+
+// Embedder converts text into a fixed-dimension embedding vector.
+type Embedder interface {
+	Embed(ctx context.Context, text string) ([]float32, error)
+}
+
+// Document identifies any table/column record indexed in vector_embeddings.
+type Document struct {
+	EntityTable string
+	EntityID    string
+	ColumnName  string
+	Text        string
+	Metadata    map[string]any
+	Embedding   []float32
+}
+
+// SearchQuery filters single-table, multi-column, or cross-table HNSW cosine similarity searches.
+type SearchQuery struct {
+	QueryVector    []float32
+	EntityTables   []string
+	ColumnNames    []string
+	MetadataFilter map[string]any
+	MinSimilarity  float64
+	Limit          int32
+	EFSearch       int
+}
+
+// Hit represents a single ranked semantic search match from any indexed table/column.
+type Hit struct {
+	ID          string
+	EntityTable string
+	EntityID    string
+	ColumnName  string
+	Metadata    []byte
+	Similarity  float64
+}
+
+// Store executes generic single-table and cross-table HNSW vector indexing and search.
+type Store struct {
+	pool     *pgxpool.Pool
+	embedder Embedder
+}
+
+// NewStore builds a generic HNSW vector Store. embedder may be nil when passing precomputed vectors.
+func NewStore(pool *pgxpool.Pool, embedder Embedder) *Store {
+	return &Store{pool: pool, embedder: embedder}
+}
+
+// Index upserts an embedding for any (EntityTable, EntityID, ColumnName) tuple.
+func (s *Store) Index(ctx context.Context, doc Document) error {
+	table := strings.TrimSpace(doc.EntityTable)
+
+	entityID := strings.TrimSpace(doc.EntityID)
+	col := strings.TrimSpace(doc.ColumnName)
+	if table == "" || entityID == "" || col == "" {
+		return fmt.Errorf("vector: entity_table, entity_id, and column_name are required")
+	}
+
+	vec := doc.Embedding
+	if len(vec) == 0 {
+		if s.embedder == nil {
+			return fmt.Errorf("vector: embedding vector or Embedder is required")
+		}
+
+		var err error
+
+		vec, err = s.embedder.Embed(ctx, doc.Text)
+		if err != nil {
+			return fmt.Errorf("vector: embed %s.%s(%s): %w", table, col, entityID, err)
+		}
+	}
+
+	embID, err := ids.NewEmbedding()
+	if err != nil {
+		return err
+	}
+
+	metaBytes := []byte("{}")
+	if len(doc.Metadata) > 0 {
+		metaBytes, err = json.Marshal(doc.Metadata)
+		if err != nil {
+			return fmt.Errorf("vector: marshal metadata: %w", err)
+		}
+	}
+
+	sum := sha256.Sum256([]byte(doc.Text))
+
+	_, err = database.New(s.pool).UpsertVectorEmbedding(ctx, database.UpsertVectorEmbeddingParams{
+		ID:          embID,
+		EntityTable: table,
+		EntityID:    entityID,
+		ColumnName:  col,
+		ContentHash: hex.EncodeToString(sum[:]),
+		Metadata:    metaBytes,
+		Embedding:   pgvector.NewVector(vec),
+	})
+	if err != nil {
+		return fmt.Errorf("vector: upsert embedding: %w", err)
+	}
+
+	return nil
+}
+
+// Delete removes all indexed column embeddings belonging to (entityTable, entityID).
+func (s *Store) Delete(ctx context.Context, entityTable, entityID string) error {
+	return database.New(s.pool).DeleteEntityEmbeddings(ctx, database.DeleteEntityEmbeddingsParams{
+		EntityTable: entityTable,
+		EntityID:    entityID,
+	})
+}
+
+// Search performs filtered single-table or cross-table HNSW cosine search using
+// pgvector 0.8+ iterative scanning inside a transaction so filters never underfill Limit.
+func (s *Store) Search(ctx context.Context, q SearchQuery) ([]Hit, error) {
+	if len(q.QueryVector) == 0 {
+		return nil, fmt.Errorf("vector: query vector is required")
+	}
+
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+
+	efSearch := q.EFSearch
+	if efSearch <= 0 {
+		efSearch = defaultEFSearch
+	}
+
+	metaJSON := []byte("{}")
+	if len(q.MetadataFilter) > 0 {
+		var err error
+
+		metaJSON, err = json.Marshal(q.MetadataFilter)
+		if err != nil {
+			return nil, fmt.Errorf("vector: marshal metadata filter: %w", err)
+		}
+	}
+
+	tables := q.EntityTables
+	if tables == nil {
+		tables = []string{}
+	}
+
+	cols := q.ColumnNames
+	if cols == nil {
+		cols = []string{}
+	}
+
+	var hits []Hit
+
+	err := database.WithTx(ctx, s.pool, func(queries *database.Queries, tx pgx.Tx) error {
+		batch := &pgx.Batch{}
+		batch.Queue("SELECT set_config('hnsw.ef_search', $1, true)", fmt.Sprintf("%d", efSearch))
+		batch.Queue("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+
+		br := tx.SendBatch(ctx, batch)
+		for i := range 2 {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return fmt.Errorf("configure hnsw scan step %d: %w", i+1, err)
+			}
+		}
+
+		if err := br.Close(); err != nil {
+			return fmt.Errorf("close hnsw config batch: %w", err)
+		}
+
+		rows, err := queries.SearchVectorEmbeddings(ctx, database.SearchVectorEmbeddingsParams{
+			QueryVector:    pgvector.NewVector(q.QueryVector),
+			EntityTables:   tables,
+			ColumnNames:    cols,
+			MetadataFilter: metaJSON,
+			MinSimilarity:  q.MinSimilarity,
+			ResultLimit:    limit,
+		})
+		if err != nil {
+			return fmt.Errorf("search vector embeddings: %w", err)
+		}
+
+		hits = make([]Hit, 0, len(rows))
+		for _, r := range rows {
+			hits = append(hits, Hit{
+				ID:          r.ID,
+				EntityTable: r.EntityTable,
+				EntityID:    r.EntityID,
+				ColumnName:  r.ColumnName,
+				Metadata:    r.Metadata,
+				Similarity:  r.Similarity,
+			})
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return hits, nil
+}

@@ -1,0 +1,8 @@
+package [[.PkgName]]
+
+import "embed"
+
+// EmbeddedStatic holds the compiled static/ asset tree embedded into production binaries.
+//
+//go:embed all:static
+var EmbeddedStatic embed.FS

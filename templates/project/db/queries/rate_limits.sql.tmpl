@@ -1,0 +1,9 @@
+-- name: IncrementRateLimitCounter :one
+INSERT INTO rate_limit_counters (id, identifier, window_start, hit_count, expires_at)
+VALUES ($1, $2, $3, 1, $4)
+ON CONFLICT (identifier, window_start)
+DO UPDATE SET hit_count = rate_limit_counters.hit_count + 1
+RETURNING hit_count;
+
+-- name: DeleteExpiredRateLimits :exec
+DELETE FROM rate_limit_counters WHERE expires_at <= NOW();

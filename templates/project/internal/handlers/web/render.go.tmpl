@@ -1,0 +1,56 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+
+	"github.com/a-h/templ"
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/flash"
+[[- if .WithAuth]]
+	"[[.ModulePath]]/internal/middleware"
+[[- end]]
+	"[[.ModulePath]]/ui/layouts"
+)
+
+// RenderContext enriches the request context with path, flash notice, and auth metadata.
+func RenderContext(c *echo.Context) context.Context {
+	ctx := c.Request().Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	ctx = context.WithValue(ctx, layouts.PathContextKey, c.Request().URL.Path)
+	if msg, ok := flash.Pop(c); ok {
+		ctx = context.WithValue(ctx, layouts.FlashContextKey, msg)
+	}
+[[- if .WithAuth]]
+
+	if user, ok := middleware.GetUser(c); ok {
+		ctx = context.WithValue(ctx, layouts.AuthContextKey, true)
+		ctx = context.WithValue(ctx, layouts.UserNameContextKey, user.FullName)
+		ctx = context.WithValue(ctx, layouts.UserEmailContextKey, user.Email)
+		ctx = context.WithValue(ctx, layouts.UserRoleContextKey, user.Role)
+	}
+[[- end]]
+
+	return ctx
+}
+
+// Render buffers and writes a full HTML Templ page with HTTP 200 OK.
+func Render(c *echo.Context, comp templ.Component) error {
+	return RenderStatus(c, http.StatusOK, comp)
+}
+
+// RenderStatus buffers and writes a Templ component with explicit HTTP status code.
+func RenderStatus(c *echo.Context, code int, comp templ.Component) error {
+	var buf bytes.Buffer
+	if err := comp.Render(RenderContext(c), &buf); err != nil {
+		return fmt.Errorf("render component: %w", err)
+	}
+
+	return c.HTMLBlob(code, buf.Bytes())
+}

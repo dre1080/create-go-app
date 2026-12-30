@@ -1,0 +1,69 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+)
+
+const (
+	groupServer     = "server"
+	groupDatabase   = "database"
+	groupOperations = "operations"
+	groupAssets     = "assets"
+)
+
+// Version and Commit hold link-time build metadata.
+var (
+	Version = "dev"
+	Commit  = "none"
+)
+
+// Execute runs the root command tree and returns a process exit code.
+func Execute(ctx context.Context) int {
+	root := NewRootCmd()
+	if err := root.ExecuteContext(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		return 1
+	}
+
+	return 0
+}
+
+// NewRootCmd constructs the single-binary Cobra command tree for [[.Name]].
+func NewRootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "[[.AppSlug]]",
+		Version:       fmt.Sprintf("%s (%s)", Version, Commit),
+		Short:         "[[.Name]] server, database, operations, and asset CLI",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runServe(cmd.Context())
+		},
+	}
+
+	root.AddGroup(
+		&cobra.Group{ID: groupServer, Title: "Server & Runtime:"},
+		&cobra.Group{ID: groupDatabase, Title: "Database:"},
+		&cobra.Group{ID: groupOperations, Title: "Operations:"},
+		&cobra.Group{ID: groupAssets, Title: "Frontend Assets:"},
+	)
+
+	root.AddCommand(
+		newServeCmd(),
+		newMigrateCmd(),
+		newRollbackCmd(),
+		newResetCmd(),
+		newAssetsCmd(),
+[[- if .WithAuth]]
+		newCreateAdminCmd(),
+		newCreateUserCmd(),
+[[- end]]
+		newVersionCmd(),
+	)
+
+	return root
+}

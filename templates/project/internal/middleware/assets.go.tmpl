@@ -1,0 +1,38 @@
+package middleware
+
+import (
+	"log/slog"
+
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/assets"
+	"[[.ModulePath]]/internal/config"
+)
+
+// AssetResolver binds a manifest-backed or identity asset URL resolver to each request context.
+func AssetResolver(cfg config.Config) echo.MiddlewareFunc {
+	resolver := assets.Identity
+	if cfg.IsProductionLike() {
+		assets.SetManifestFilename(cfg.ManifestFile)
+
+		manifest, err := assets.ParseManifest(assets.AssetManifest())
+		if err != nil {
+			slog.Warn(
+				"parse embedded asset manifest failed; falling back to identity paths",
+				"error",
+				err,
+			)
+		} else {
+			resolver = assets.NewManifestResolver(manifest, cfg.AssetURL)
+		}
+	}
+
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			ctx := assets.WithResolver(c.Request().Context(), resolver)
+			c.SetRequest(c.Request().WithContext(ctx))
+
+			return next(c)
+		}
+	}
+}

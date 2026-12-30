@@ -1,0 +1,219 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"[[.ModulePath]]/db/migrations"
+	"[[.ModulePath]]/internal/config"
+)
+
+func openMigrationDB() (*sql.DB, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+
+	if strings.TrimSpace(cfg.DatabaseURL) == "" {
+		return nil, fmt.Errorf("DATABASE_URL not set")
+	}
+
+	db, err := sql.Open("pgx", cfg.DatabaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+
+	return db, nil
+}
+
+func confirmDestructive(cmd *cobra.Command, yes bool, action string) error {
+	if yes {
+		return nil
+	}
+
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "WARNING: %s\nContinue? [y/N]: ", action)
+
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return fmt.Errorf("read confirmation: %w", err)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return nil
+	default:
+		return fmt.Errorf("aborted")
+	}
+}
+
+func newMigrateCmd() *cobra.Command {
+	var statusOnly bool
+
+	cmd := &cobra.Command{
+		Use:     "migrate [version]",
+		GroupID: groupDatabase,
+		Short:   "Apply pending Goose migrations, optionally up to a target version",
+		Args:    cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			db, err := openMigrationDB()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = db.Close() }()
+
+			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			defer cancel()
+
+			if statusOnly {
+				v, err := migrations.Version(ctx, db)
+				if err != nil {
+					return err
+				}
+
+				fmt.Fprintf(cmd.OutOrStdout(), "Current migration version: %d\n", v)
+
+				return nil
+			}
+
+			if len(args) == 0 || strings.EqualFold(args[0], "latest") {
+				if err := migrations.Up(ctx, db); err != nil {
+					return err
+				}
+			} else {
+				target, err := strconv.ParseInt(args[0], 10, 64)
+				if err != nil || target <= 0 {
+					return fmt.Errorf("invalid version %q", args[0])
+				}
+
+				if err := migrations.UpTo(ctx, db, target); err != nil {
+					return err
+				}
+			}
+
+			if v, err := migrations.Version(ctx, db); err == nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "Migrations applied (version %d).\n", v)
+			}
+
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&statusOnly, "status", false, "Print current migration version and exit")
+
+	return cmd
+}
+
+func newRollbackCmd() *cobra.Command {
+	var (
+		yes  bool
+		step bool
+	)
+
+	cmd := &cobra.Command{
+		Use:     "rollback [version]",
+		GroupID: groupDatabase,
+		Short:   "Roll back applied migrations",
+		Args:    cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			version := int64(0)
+			if !step && len(args) == 1 {
+				v, err := strconv.ParseInt(args[0], 10, 64)
+				if err != nil || v < 0 {
+					return fmt.Errorf("invalid version %q", args[0])
+				}
+
+				version = v
+			}
+
+			if !step && version == 0 {
+				if err := confirmDestructive(
+					cmd,
+					yes,
+					"Rolling back ALL migrations to version 0.",
+				); err != nil {
+					return err
+				}
+			}
+
+			db, err := openMigrationDB()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = db.Close() }()
+
+			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			defer cancel()
+
+			if step {
+				if err := migrations.Down(ctx, db); err != nil {
+					return err
+				}
+			} else if err := migrations.DownTo(ctx, db, version); err != nil {
+				return err
+			}
+
+			if v, err := migrations.Version(ctx, db); err == nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "Rollback complete (version %d).\n", v)
+			}
+
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&step, "step", false, "Roll back only the most recent migration")
+
+	return cmd
+}
+
+func newResetCmd() *cobra.Command {
+	var yes bool
+
+	cmd := &cobra.Command{
+		Use:     "reset",
+		GroupID: groupDatabase,
+		Short:   "Roll back every migration and reapply from scratch",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := confirmDestructive(
+				cmd,
+				yes,
+				"All tables and data will be dropped and recreated.",
+			); err != nil {
+				return err
+			}
+
+			db, err := openMigrationDB()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = db.Close() }()
+
+			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
+			defer cancel()
+
+			if err := migrations.Reset(ctx, db); err != nil {
+				return err
+			}
+
+			if v, err := migrations.Version(ctx, db); err == nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "Database reset complete (version %d).\n", v)
+			}
+
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
+
+	return cmd
+}

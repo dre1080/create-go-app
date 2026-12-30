@@ -1,0 +1,112 @@
+@utility btn-primary {
+  --btn-border: color-mix(in oklch, var(--color-primary) 82%, var(--color-base-300));
+  --btn-lip: color-mix(in oklch, var(--color-primary) 62%, var(--color-base-300));
+
+  @apply bg-primary font-semibold text-primary-content rounded-lg transition-[transform,box-shadow,filter,opacity] duration-150 ease-out;
+  border: 1px solid var(--btn-border);
+  box-shadow: 0 3px 0 0 var(--btn-lip);
+
+  &:hover:not(:disabled) {
+    @apply -translate-y-px opacity-92;
+    box-shadow: 0 4px 0 0 var(--btn-lip);
+  }
+
+  &:active:not(:disabled) {
+    @apply translate-y-[2px] opacity-85;
+    box-shadow: 0 1px 0 0 var(--btn-lip);
+  }
+}
+
+@utility btn-neutral {
+  --btn-neu-border: --alpha(var(--color-base-content) / 22%);
+  --btn-neu-lip: var(--color-base-300);
+
+  @apply font-semibold text-base-content bg-base-300 rounded-lg transition-[transform,box-shadow,background-color] duration-150 ease-out;
+  border: 1px solid var(--btn-neu-border);
+  box-shadow: 0 3px 0 0 var(--btn-neu-lip);
+
+  &:hover:not(:disabled) {
+    @apply -translate-y-px;
+    background-color: --alpha(var(--color-base-content) / 18%);
+    box-shadow: 0 4px 0 0 var(--btn-neu-lip);
+  }
+
+  &:active:not(:disabled) {
+    @apply translate-y-[2px];
+    box-shadow: 0 1px 0 0 var(--btn-neu-lip);
+  }
+}
+
+@utility btn-outline {
+  --btn-out-border: var(--color-base-300);
+  --btn-out-lip: var(--color-base-300);
+
+  @apply bg-base-200 text-base-content font-medium rounded-lg transition-[transform,box-shadow,border-color,background-color] duration-150 ease-out;
+  border: 1px solid var(--btn-out-border);
+  box-shadow: 0 3px 0 0 var(--btn-out-lip);
+
+  &:hover:not(:disabled) {
+    @apply bg-base-300/60 text-base-content -translate-y-px;
+    border-color: --alpha(var(--color-base-content) / 30%);
+    box-shadow: 0 4px 0 0 --alpha(var(--color-base-content) / 22%);
+  }
+
+  &:active:not(:disabled) {
+    @apply bg-base-300 translate-y-[2px];
+    box-shadow: 0 1px 0 0 var(--btn-out-lip);
+  }
+}
+
+@utility btn-error {
+  --btn-err-border: color-mix(in oklch, var(--color-error) 75%, var(--color-black));
+  --btn-err-lip: color-mix(in oklch, var(--color-error) 55%, var(--color-black));
+
+  @apply bg-error text-error-content font-semibold rounded-lg transition-[transform,box-shadow,filter] duration-150 ease-out;
+  border: 1px solid var(--btn-err-border);
+  box-shadow: inset 0 1px 0 0 --alpha(var(--color-white) / 20%), 0 3px 0 0 var(--btn-err-lip);
+
+  &:hover:not(:disabled) {
+    @apply -translate-y-px brightness-105;
+    box-shadow: inset 0 1px 0 0 --alpha(var(--color-white) / 25%), 0 4px 0 0 var(--btn-err-lip);
+  }
+
+  &:active:not(:disabled) {
+    @apply translate-y-[2px] brightness-95;
+    box-shadow: 0 1px 0 0 var(--btn-err-lip);
+  }
+}
+
+@layer components {
+  .btn,
+  button[type="submit"] {
+    & .submit-idle {
+      @apply inline-flex items-center justify-center gap-2;
+    }
+
+    & .submit-busy {
+      @apply hidden items-center justify-center gap-2;
+    }
+
+    &[data-loading="true"] {
+      @apply cursor-wait opacity-90 translate-y-0;
+
+      & .submit-idle {
+        @apply hidden;
+      }
+
+      & .submit-busy {
+        @apply inline-flex;
+      }
+    }
+  }
+
+  form.is-submitting {
+    & :is(input:not([type="hidden"]), textarea, select) {
+      @apply cursor-not-allowed opacity-65;
+    }
+
+    & button:not([data-loading="true"]) {
+      @apply pointer-events-none;
+    }
+  }
+}

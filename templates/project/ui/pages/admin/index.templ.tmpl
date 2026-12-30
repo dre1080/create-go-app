@@ -1,0 +1,114 @@
+package admin
+
+import (
+	"[[.ModulePath]]/ui/components"
+	"[[.ModulePath]]/ui/layouts"
+)
+
+type UserRow struct {
+	ID         string
+	Email      string
+	FullName   string
+	Role       string
+	Status     string
+[[- if .WithAccountLifecycle]]
+	Deleted    bool
+	Anonymized bool
+[[- end]]
+}
+
+templ Index(totalUsers int64) {
+	@layouts.Dashboard("Admin Overview") {
+		<div class="space-y-6">
+			<div>
+				<h1 class="font-display text-2xl font-bold text-base-content">Admin Console</h1>
+				<p class="text-sm text-base-content/70">Operational metrics and system administration.</p>
+			</div>
+			<div class="grid gap-4 sm:grid-cols-3">
+				@components.StatCard("Total Users", totalUsers, "Active non-deleted accounts")
+			</div>
+		</div>
+	}
+}
+
+templ Users(search string, [[if .WithAccountLifecycle]]includeDeleted bool, [[end]]users []UserRow) {
+	@layouts.Dashboard("Users") {
+		<div class="space-y-6">
+			<div class="flex flex-wrap items-center justify-between gap-4">
+				<h1 class="font-display text-2xl font-bold text-base-content">Users</h1>
+				<div class="flex flex-wrap items-center gap-2">
+					[[- if .WithAccountLifecycle]]
+					if includeDeleted {
+						<a href="/admin/users" class="btn btn-outline btn-sm">Active only</a>
+					} else {
+						<a href="/admin/users?show=deleted" class="btn btn-ghost btn-sm">Show deleted</a>
+					}
+					[[- end]]
+					<form method="GET" action="/admin/users" class="flex items-center gap-2">
+						[[- if .WithAccountLifecycle]]
+						if includeDeleted {
+							<input type="hidden" name="show" value="deleted"/>
+						}
+						[[- end]]
+						<input type="search" name="q" value={ search } placeholder="Search email or name..." class="input bg-base-100 input-sm"/>
+						<button type="submit" class="btn btn-primary btn-sm">Filter</button>
+					</form>
+				</div>
+			</div>
+			<div class="overflow-x-auto card-surface">
+				<table class="table table-sm">
+					<thead>
+						<tr>
+							<th>ID</th>
+							<th>Name</th>
+							<th>Email</th>
+							<th>Role</th>
+							<th>Status</th>
+							[[- if .WithAccountLifecycle]]
+							<th class="text-right">Actions</th>
+							[[- end]]
+						</tr>
+					</thead>
+					<tbody>
+						for _, u := range users {
+							<tr>
+								<td class="font-mono text-xs text-base-content/60">{ u.ID }</td>
+								<td class="font-medium">{ u.FullName }</td>
+								<td>{ u.Email }</td>
+								<td><span class="badge badge-outline font-mono text-xs">{ u.Role }</span></td>
+								<td>
+									[[- if .WithAccountLifecycle]]
+									if u.Deleted {
+										<span class="badge badge-soft text-xs badge-error">deleted</span>
+									} else if u.Status == "deactivated" {
+										<span class="badge badge-soft text-xs badge-warning">deactivated</span>
+									} else {
+										<span class="badge badge-soft text-xs badge-success">{ u.Status }</span>
+									}
+									[[- else]]
+									<span class="badge badge-soft text-xs badge-success">{ u.Status }</span>
+									[[- end]]
+								</td>
+								[[- if .WithAccountLifecycle]]
+								<td class="text-right">
+									if u.Deleted && !u.Anonymized {
+										<form method="POST" action={ templ.SafeURL("/admin/users/" + u.ID + "/restore") } class="inline">
+											<button type="submit" class="btn btn-outline btn-xs">Restore</button>
+										</form>
+									} else if !u.Deleted && u.Role != "super_admin" {
+										<form method="POST" action={ templ.SafeURL("/admin/users/" + u.ID + "/delete") } class="inline">
+											<button type="submit" class="btn btn-ghost text-error btn-xs hover:bg-error/10">Soft delete</button>
+										</form>
+									} else {
+										<span class="text-xs text-base-content/40">—</span>
+									}
+								</td>
+								[[- end]]
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</div>
+	}
+}

@@ -1,0 +1,55 @@
+package auth
+
+import (
+	"[[.ModulePath]]/internal/validator"
+	"[[.ModulePath]]/ui/components"
+	"[[.ModulePath]]/ui/layouts"
+)
+
+templ Login(email string, errs *validator.ValidationResult) {
+	@layouts.App("Sign in") {
+		<div class="mx-auto max-w-md py-4">
+			<div class="space-y-6 card-surface-primary p-8">
+				<div class="space-y-2">
+					@components.BrandMark("size-8 text-base-content")
+					<h1 class="font-display text-2xl font-bold text-base-content">Sign in</h1>
+					<p class="text-sm text-base-content/70">Welcome back to [[.Name]].</p>
+				</div>
+				if errs != nil && errs.Summary != "" {
+					@components.Alert("error", errs.Summary)
+				}
+				<form method="POST" action="/login" class="space-y-4">
+					@components.EmailInput(components.EmailInputProps{
+						ID:       "login-email",
+						Name:     "email",
+						Label:    "Email address",
+						Value:    email,
+						Error:    errs.Field("email"),
+						Required: true,
+					})
+					@components.PasswordInput(components.PasswordInputProps{
+						ID:              "login-password",
+						Name:            "password",
+						Label:           "Password",
+						Autocomplete:    "current-password",
+						Error:           errs.Field("password"),
+						Required:        true,
+						HeaderLinkLabel: "Forgot password?",
+						HeaderLinkHref:  "/forgot-password",
+					})
+					<label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-base-content/80">
+						<input type="checkbox" name="remember" class="checkbox checkbox-sm checkbox-primary"/>
+						<span>Keep me signed in (30 days, non-admin accounts)</span>
+					</label>
+					@components.SubmitButton(components.SubmitButtonProps{
+						Label:     "Sign in",
+						BusyLabel: "Signing in...",
+					})
+				</form>
+				<p class="text-center text-xs text-base-content/70">
+					New here? <a href="/register" class="font-semibold text-base-content underline underline-offset-2 hover:opacity-80">Create an account</a>
+				</p>
+			</div>
+		</div>
+	}
+}

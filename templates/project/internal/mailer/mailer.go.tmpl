@@ -1,0 +1,324 @@
+package mailer
+
+import (
+	"context"
+	"fmt"
+	"net/smtp"
+	"strings"
+[[- if .WithAuth]]
+	"time"
+[[- end]]
+
+	"github.com/matcornic/hermes/v2"
+
+	"[[.ModulePath]]/internal/config"
+)
+
+// Client renders Hermes v2 HTML emails and delivers them via SMTP (Mailpit in dev).
+type Client struct {
+	hermes    hermes.Hermes
+	fromEmail string
+	fromName  string
+	smtpAddr  string
+}
+
+// New constructs a transactional email Client.
+func New(cfg config.Config) *Client {
+	return &Client{
+		hermes: hermes.Hermes{
+			Product: hermes.Product{
+				Name: "[[.Name]]",
+				Link: cfg.BaseURL,
+				Logo: strings.TrimRight(cfg.BaseURL, "/") + "/static/images/email/logo.png",
+			},
+		},
+		fromEmail: cfg.Email.FromEmail,
+		fromName:  cfg.Email.FromName,
+		smtpAddr:  fmt.Sprintf("%s:%d", cfg.Email.SMTPHost, cfg.Email.SMTPPort),
+	}
+}
+
+func sanitizeHeader(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
+}
+
+// RenderWelcome generates a Hermes HTML welcome email.
+func (c *Client) RenderWelcome(name, actionURL string) (string, error) {
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: name,
+			Intros: []string{
+				"Welcome to [[.Name]]! Your account is ready.",
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: "Click below to get started:",
+					Button: hermes.Button{
+						Color: "#0D9488",
+						Text:  "Open Dashboard",
+						Link:  actionURL,
+					},
+				},
+			},
+		},
+	})
+}
+
+// Send delivers an HTML email over SMTP with CR/LF header sanitization.
+func (c *Client) Send(_ context.Context, toEmail, toName, subject, htmlBody string) error {
+	to := sanitizeHeader(toEmail)
+	subj := sanitizeHeader(subject)
+	from := sanitizeHeader(fmt.Sprintf("%s <%s>", c.fromName, c.fromEmail))
+
+	msg := strings.Join([]string{
+		"From: " + from,
+		"To: " + sanitizeHeader(toName) + " <" + to + ">",
+		"Subject: " + subj,
+		"MIME-Version: 1.0",
+		"Content-Type: text/html; charset=\"UTF-8\"",
+		"",
+		htmlBody,
+	}, "\r\n")
+
+	if err := smtp.SendMail(c.smtpAddr, nil, c.fromEmail, []string{to}, []byte(msg)); err != nil {
+		return fmt.Errorf("smtp send to %s: %w", to, err)
+	}
+
+	return nil
+}
+[[- if .WithAuth]]
+
+func displayName(name string) string {
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		return trimmed
+	}
+
+	return "there"
+}
+
+// RenderPasswordReset generates a Hermes HTML password reset email.
+func (c *Client) RenderPasswordReset(name, resetURL string, ttl time.Duration) (string, error) {
+	mins := max(int(ttl.Minutes()), 1)
+
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: displayName(name),
+			Intros: []string{
+				"You requested a password reset for your [[.Name]] account.",
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: fmt.Sprintf(
+						"Click below to choose a new password. This single-use link expires in %d minutes:",
+						mins,
+					),
+					Button: hermes.Button{
+						Color: "#18181b",
+						Text:  "Reset Password",
+						Link:  resetURL,
+					},
+				},
+			},
+			Outros: []string{
+				"If you did not request this reset, you can safely ignore this email — your password has not changed.",
+			},
+		},
+	})
+}
+
+// RenderPasswordChanged sends a security alert confirming a password reset completed.
+func (c *Client) RenderPasswordChanged(name, loginURL string) (string, error) {
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: displayName(name),
+			Intros: []string{
+				"Your [[.Name]] password was just changed and all prior sessions were signed out.",
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: "Sign back in with your new password:",
+					Button: hermes.Button{
+						Color: "#18181b",
+						Text:  "Sign In",
+						Link:  loginURL,
+					},
+				},
+			},
+			Outros: []string{
+				"If you did not make this change, reset your password immediately and contact support.",
+			},
+		},
+	})
+}
+[[- end]]
+[[- if .WithAccountLifecycle]]
+
+// RenderDeactivationRequest generates Step 1's 24-hour confirmation and cancellation email.
+func (c *Client) RenderDeactivationRequest(
+	name, confirmURL, cancelURL string,
+	graceDays int,
+) (string, error) {
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: displayName(name),
+			Intros: []string{
+				"We received a request to deactivate your [[.Name]] account.",
+				"Your account remains active right now. Nothing changes unless you confirm within 24 hours.",
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: fmt.Sprintf(
+						"To start your %d-day deactivation grace period, review and confirm below:",
+						graceDays,
+					),
+					Button: hermes.Button{
+						Color: "#dc2626",
+						Text:  "Confirm Account Deactivation",
+						Link:  confirmURL,
+					},
+				},
+				{
+					Instructions: "Changed your mind or did not request this? Cancel immediately:",
+					Button: hermes.Button{
+						Color: "#18181b",
+						Text:  "Keep My Account Active",
+						Link:  cancelURL,
+					},
+				},
+			},
+			Outros: []string{
+				fmt.Sprintf(
+					"After confirmation, you still have %d days to sign back in and restore your account automatically.",
+					graceDays,
+				),
+			},
+		},
+	})
+}
+
+// RenderDeactivationStarted confirms the grace period has begun and sessions were revoked.
+func (c *Client) RenderDeactivationStarted(
+	name string,
+	purgeAt time.Time,
+	loginURL string,
+	graceDays int,
+) (string, error) {
+	formattedDate := purgeAt.UTC().Format("January 2, 2006")
+
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: displayName(name),
+			Intros: []string{
+				"Your [[.Name]] account is now deactivated and all active sessions have been signed out.",
+				fmt.Sprintf("Your %d-day recovery window runs until %s.", graceDays, formattedDate),
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: fmt.Sprintf(
+						"Sign back in anytime before %s to automatically reactivate your account:",
+						formattedDate,
+					),
+					Button: hermes.Button{
+						Color: "#18181b",
+						Text:  "Sign In to Reactivate",
+						Link:  loginURL,
+					},
+				},
+			},
+			Outros: []string{
+				"We will send reminder notifications before permanent closure.",
+			},
+		},
+	})
+}
+
+// RenderDeactivationReminder generates scheduled grace-period reminders (15d, 7d, 1d remaining).
+func (c *Client) RenderDeactivationReminder(
+	name string,
+	daysRemaining int,
+	purgeAt time.Time,
+	loginURL string,
+) (string, error) {
+	formattedDate := purgeAt.UTC().Format("January 2, 2006")
+
+	dayLabel := fmt.Sprintf("%d days", daysRemaining)
+	if daysRemaining == 1 {
+		dayLabel = "24 hours"
+	}
+
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: displayName(name),
+			Intros: []string{
+				fmt.Sprintf(
+					"Reminder: your [[.Name]] account is scheduled for permanent closure in %s (%s).",
+					dayLabel,
+					formattedDate,
+				),
+				"After permanent closure, personal profile details are anonymized and cannot be recovered.",
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: "Want to keep your account? Sign back in before the deadline to restore everything instantly:",
+					Button: hermes.Button{
+						Color: "#18181b",
+						Text:  "Keep My Account",
+						Link:  loginURL,
+					},
+				},
+			},
+			Outros: []string{
+				"If you still wish to close your account, no further action is required.",
+			},
+		},
+	})
+}
+
+// RenderAccountReactivated confirms automatic restoration during the grace period.
+func (c *Client) RenderAccountReactivated(name, dashboardURL string) (string, error) {
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: displayName(name),
+			Intros: []string{
+				"Welcome back! Your [[.Name]] account has been reactivated and your scheduled deactivation is canceled.",
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: "Continue where you left off:",
+					Button: hermes.Button{
+						Color: "#18181b",
+						Text:  "Open Dashboard",
+						Link:  dashboardURL,
+					},
+				},
+			},
+			Outros: []string{
+				"If you did not sign back in, reset your password immediately.",
+			},
+		},
+	})
+}
+
+// RenderAccountClosed confirms Day-30 permanent archival and PII anonymization completed.
+func (c *Client) RenderAccountClosed(name, registerURL string) (string, error) {
+	return c.hermes.GenerateHTML(hermes.Email{
+		Body: hermes.Body{
+			Name: displayName(name),
+			Intros: []string{
+				"Your [[.Name]] account's recovery grace period has ended and your account is now permanently closed.",
+				"Your personal profile details have been removed and anonymized.",
+			},
+			Actions: []hermes.Action{
+				{
+					Instructions: "You are welcome to create a new account anytime:",
+					Button: hermes.Button{
+						Color: "#18181b",
+						Text:  "Create New Account",
+						Link:  registerURL,
+					},
+				},
+			},
+		},
+	})
+}
+[[- end]]

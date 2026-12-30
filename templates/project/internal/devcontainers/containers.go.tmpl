@@ -1,0 +1,151 @@
+package devcontainers
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+[[- if .WithEmail]]
+	"strconv"
+[[- end]]
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"[[.ModulePath]]/db/migrations"
+)
+
+// DevServices holds coordinates for local development testcontainers.
+type DevServices struct {
+	PGContainer testcontainers.Container
+	DatabaseURL string
+[[- if .WithEmail]]
+
+	MailpitContainer testcontainers.Container
+	SMTPHost         string
+	SMTPPort         int
+	MailpitWebURL    string
+[[- end]]
+[[- if .WithS3]]
+
+	MinioContainer  testcontainers.Container
+	MinioEndpoint   string
+	MinioConsoleURL string
+	MinioAccessKey  string
+	MinioSecretKey  string
+	MinioBucket     string
+[[- end]]
+}
+
+// Start boots or reuses PostgreSQL 18[[if .WithEmail]], Mailpit[[end]][[if .WithS3]], and MinIO[[end]] for local development.
+func Start(ctx context.Context) (*DevServices, error) {
+	slog.Info("booting local dev testcontainers (PostgreSQL 18)...")
+
+	pgContainer, err := postgres.Run(ctx,
+		"pgvector/pgvector:pg18",
+		postgres.WithDatabase("[[.DBName]]_dev"),
+		postgres.WithUsername("postgres"),
+		postgres.WithPassword("postgres"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(30*time.Second),
+		),
+		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{
+			Name:         "[[.AppSlug]]-dev-postgres",
+			ExposedPorts: []string{"5432/tcp"},
+			Reuse:        true,
+		}),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("start postgres testcontainer: %w", err)
+	}
+
+	connStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		_ = pgContainer.Terminate(ctx)
+		return nil, fmt.Errorf("postgres connection string: %w", err)
+	}
+
+	db, err := sql.Open("pgx", connStr)
+	if err != nil {
+		_ = pgContainer.Terminate(ctx)
+		return nil, fmt.Errorf("open migration db: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := migrations.Up(ctx, db); err != nil {
+		_ = pgContainer.Terminate(ctx)
+		return nil, fmt.Errorf("run dev migrations: %w", err)
+	}
+
+	svc := &DevServices{
+		PGContainer: pgContainer,
+		DatabaseURL: connStr,
+	}
+[[- if .WithEmail]]
+
+	if mp, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		Image:        "axllent/mailpit:latest",
+		Name:         "[[.AppSlug]]-dev-mailpit",
+		ExposedPorts: []string{"1025/tcp", "8025/tcp"},
+		WaitingFor:   wait.ForHTTP("/").WithPort("8025/tcp").WithStartupTimeout(20 * time.Second),
+		Started:      true,
+		Reuse:        true,
+	}); err == nil {
+		host, _ := mp.Host(ctx)
+		smtpPort, _ := mp.MappedPort(ctx, "1025/tcp")
+		webPort, _ := mp.MappedPort(ctx, "8025/tcp")
+		portInt, _ := strconv.Atoi(smtpPort.Port())
+		svc.MailpitContainer = mp
+		svc.SMTPHost = host
+		svc.SMTPPort = portInt
+		svc.MailpitWebURL = fmt.Sprintf("http://%s:%s", host, webPort.Port())
+		slog.Info("Mailpit testcontainer ready", "web_ui", svc.MailpitWebURL)
+	}
+[[- end]]
+[[- if .WithS3]]
+
+	const (
+		minioKey    = "minioadmin"
+		minioSecret = "minioadmin"
+		minioBucket = "[[.AppSlug]]-assets"
+	)
+	if mc, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		Image:        "minio/minio:latest",
+		Name:         "[[.AppSlug]]-dev-minio",
+		ExposedPorts: []string{"9000/tcp", "9001/tcp"},
+		Env: map[string]string{
+			"MINIO_ROOT_USER":     minioKey,
+			"MINIO_ROOT_PASSWORD": minioSecret,
+		},
+		Cmd: []string{"server", "/data", "--console-address", ":9001"},
+		WaitingFor: wait.ForHTTP("/minio/health/live").
+			WithPort("9000/tcp").
+			WithStartupTimeout(30 * time.Second),
+		Started: true,
+		Reuse:   true,
+	}); err == nil {
+		host, _ := mc.Host(ctx)
+		apiPort, _ := mc.MappedPort(ctx, "9000/tcp")
+		consolePort, _ := mc.MappedPort(ctx, "9001/tcp")
+		svc.MinioContainer = mc
+		svc.MinioEndpoint = fmt.Sprintf("http://%s:%s", host, apiPort.Port())
+		svc.MinioConsoleURL = fmt.Sprintf("http://%s:%s", host, consolePort.Port())
+		svc.MinioAccessKey = minioKey
+		svc.MinioSecretKey = minioSecret
+		svc.MinioBucket = minioBucket
+		slog.Info(
+			"MinIO testcontainer ready",
+			"endpoint", svc.MinioEndpoint,
+			"console_url", svc.MinioConsoleURL,
+			"bucket", minioBucket,
+		)
+	}
+[[- end]]
+
+	return svc, nil
+}

@@ -1,0 +1,40 @@
+package datastar
+
+import (
+	json "encoding/json/v2"
+	"io"
+	"strings"
+
+	"github.com/labstack/echo/v5"
+)
+
+// ReadSignals decodes Datastar v1 client signals from GET ?datastar={...} or JSON body.
+func ReadSignals[T any](c *echo.Context, dst *T) (bool, error) {
+	if raw := strings.TrimSpace(c.QueryParam("datastar")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), dst); err != nil {
+			return false, echo.ErrBadRequest
+		}
+
+		return true, nil
+	}
+
+	contentType, _, _ := strings.Cut(c.Request().Header.Get(echo.HeaderContentType), ";")
+	if strings.TrimSpace(contentType) != echo.MIMEApplicationJSON {
+		return false, nil
+	}
+
+	body, err := io.ReadAll(io.LimitReader(c.Request().Body, 256<<10))
+	if err != nil {
+		return false, echo.ErrBadRequest
+	}
+
+	if len(body) == 0 {
+		return false, nil
+	}
+
+	if err := json.Unmarshal(body, dst); err != nil {
+		return false, echo.ErrBadRequest
+	}
+
+	return true, nil
+}

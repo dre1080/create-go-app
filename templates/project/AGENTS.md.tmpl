@@ -1,0 +1,174 @@
+# AGENTS.md — [[.Name]] Engineering Contract
+
+Strict codebase rules, design restrictions, and verification steps for humans and AI coding agents working in `[[.ModulePath]]`.
+
+## Stack & Architecture Overview
+
+- **Entrypoint & CLI**: `cmd/[[.AppSlug]]/` calls `internal/cli.Execute` (Cobra single binary: `serve`, `migrate`, `rollback`, `reset`, `assets <build|dev|watch|icons>`[[if .WithAuth]], `create-admin` (`seed-admin`), `create-user`[[end]], `version`).
+- **Web framework**: Echo v5 (`internal/server`, `internal/middleware`, `internal/handlers`) using `*echo.Context` pointer receivers. Check response commit state via `echo.UnwrapResponse(c.Response())`.
+- **Templates & interactivity**: Templ (`ui/`) + Datastar v1 (`internal/datastar`, `@starfederation/datastar/bundles/datastar.js`) + native CSS MPA View Transitions + Speculation Rules. Do not add Swup, HTMX, or SPA routers.
+- **Styling**: Tailwind CSS v4 + DaisyUI v5 (`assets/css/input.css` and `assets/css/partials/`), linted via ESLint (`eslint-plugin-templ` patched via `patches/eslint-plugin-templ@0.0.5.patch` + `eslint-plugin-better-tailwindcss`).
+- **Database**: PostgreSQL 18 (`pgx/v5`[[if .WithVector]] + `pgvector`[[end]]) + DDL-driven `sqlc` (`db/queries/*.sql` → `internal/database/`) + advisory-locked Goose v3 migrations (`db/migrations/`).
+- **Assets**: Pure-Go esbuild (`internal/assets/build`) + Bun (`node_modules`, Tailwind CLI, JS tests, ESLint). `static/` holds compiled output only; root `static_embed.go` (`package [[.PkgName]]`) embeds `EmbeddedStatic` into `internal/assets`.
+- **Validation & inputs**: `internal/validator/` (`AfterShip/email-verifier` + singleflight MX cache, `nyaruka/phonenumbers`, `biter777/countries`, `trustelem/zxcvbn`, `go-playground/validator/v10`), `mailcheck`, and reusable Templ controls (`EmailInput`, `PhoneInput`, `PasswordInput`, `Combobox`, `CountrySelect`, `TextInput`, `SubmitButton`, `FieldValidationFeedback`).
+- **Git commits**: Plain, self-contained commit messages describing what changed and why without external plan/wave codes.
+
+---
+
+## Engineering Guidelines & Rules
+
+### General Architecture & Go Runtime
+
+#### DO:
+- **Concrete domain types & JSON v2**: Write explicit structs and interfaces; use Go 1.27 `encoding/json/v2` for all JSON.
+- **Typed `internal/config` only**: Read all runtime settings via `config.Config`. Keep `APP_ENV` `envDefault:"production"` fail-closed; local dev passes `APP_ENV=development` via `make dev` or `.env`.
+- **Explicit Echo v5 route group prefixes**: Register protected groups on non-empty prefixes (`/dashboard`, `/admin`, etc.) so unmatched routes return `404` and wrong methods return `405`.
+- **Echo v5 error handling**: Wrap internal errors with `fmt.Errorf("context: %w", err)`. Use `errors.AsType[T]` (handling both `*echo.HTTPError` and `echo.HTTPStatusCoder`). Never leak raw DB or internal errors in HTTP responses.
+- **Panic recovery boundaries**: Use `middleware.SafeGo` for detached goroutines[[if .WithJobs]] and `river.Config{Middleware: ...}` (not deprecated `WorkerMiddleware`) for River workers[[end]].
+- **Propagate `context.Context`**: Enforce explicit deadlines on all DB, HTTP, and subprocess calls.
+- **Go initialisms (`ST1003`)**: Always write `URL`, `ID`, `IP`, `API`, `HTTP`, `HTTPS`, `JSON`, `SQL`, `SSE`, `CSRF`, `CSP`, `RLS`, `HNSW`, `TOTP`, `MFA`, `OIDC`, `E164`, `ISO`, `UUID`, `TTL`, `UI`.
+- **Logging**: Use `tint.NewTextHandler` (never deprecated `tint.NewHandler`) in development and JSON `slog` in staging/production.
+
+#### DON'T:
+- **NEVER use `e.Group("", authMiddleware)` in Echo v5**: Empty-prefix auth group middleware executes on unmatched routes, turning `404`/`405` into login redirects.
+- **NEVER use `any` or `interface{}` in domain logic** or call `os.Getenv` outside `internal/config`.
+- **NEVER swallow errors** (`_ = fn()` where failure matters).
+- **NEVER pass `*echo.Context` into background goroutines** — extract needed values first[[if .WithJobs]] or enqueue a River job[[end]].
+- **NEVER use Fiber/fasthttp, GORM, or plain bcrypt.**
+
+---
+
+### Database, State & Migrations
+
+#### DO:
+- **Use `sqlc` + `pgx/v5` everywhere**: Every query (production and tests) goes through generated methods on `*database.Queries`. Raw SQL is acceptable only when `sqlc` cannot express the statement; document why and add the missing query to `db/queries/`.
+- **Offline schema/query check**: Validate schema/query sync offline via `go tool sqlc diff` (not `sqlc verify`, which requires sqlc Cloud).
+- **Advisory-locked Goose v3 migrations**: Add schema changes only as new zero-padded files in `db/migrations/` (e.g. `00002_add_feature.sql`). Preserve the PostgreSQL advisory lock wrapper in `db/migrations/fs.go`. Never hand-edit generated files in `internal/database/`.
+- **TypeID primary keys everywhere**: Generate and validate all entity IDs via `internal/ids` (`usr_`, `ses_`, `org_`, `tok_`, `idnt_`, `aud_`, `emb_`, `rlm_`). Validate untrusted route/query IDs via `ids.Parse(...)` before rendering DOM attributes or SSE selectors.
+[[- if .WithTenantRLS]]
+- **Tenant RLS boundary (CI-enforced)**:
+  - Route all tenant-scoped queries through `h.deps.TenantDB.WithTenantTx(ctx, scope, func(q *database.Queries, tx pgx.Tx) error { ... })`.
+  - Route audited cross-tenant admin operations through `h.deps.TenantDB.WithAdminBypassTx(ctx, adminUserID, ...)`.
+  - Global auth identity lookups use injected `h.deps.Users` wired in `internal/server/run.go`.
+[[- end]]
+[[- if .WithAuth]]
+- **Sessions, Super Admin & RBAC**: Sessions live in PostgreSQL (`user_sessions`) keyed by SHA-256 `token_hash` (`__Host-session` in production, `HttpOnly`, `Secure`, `SameSite=Lax`); rotate via `Sessions.Establish`. Guard routes with `middleware.RequirePolicy(rbac.Obj..., rbac.Act...)`. Update `internal/rbac/policy.csv` and `internal/rbac/rbac.go` together (`super_admin` > `admin` > `staff` > `user`). Default `super_admin` seeds idempotently from `SUPER_ADMIN_*` (`internal/auth/bootstrap.go`) or via `create-admin`; auto-generated passwords exclude `$`, `!`, `#`, quotes, and whitespace (`@%^*_-+=`) so `godotenv` and shells never truncate them.
+- **Password Reset Security**: All `/forgot-password` and `/reset-password` flows MUST issue 256-bit `crypto/rand` tokens stored strictly as SHA-256 digests (`internal/auth/tokens.go`), burn prior tokens per `(user_id, purpose)`, pin links to `cfg.BaseURL` (never request `Host`), return identical anti-enumeration responses, emit `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on token routes, atomically consume the token + bump `session_version` + revoke `user_sessions` + record `audit_logs`, and send a password-changed alert email when `email` is enabled.
+[[- end]]
+[[- if .WithAccountLifecycle]]
+- **Soft Delete & Account Deactivation (`account_lifecycle`)**:
+  - Replace full `UNIQUE` constraints on soft-deletable entities with case-insensitive partial unique indexes (`WHERE deleted_at IS NULL`, e.g., `uq_users_email_active ON users (lower(email)) WHERE deleted_at IS NULL`).
+  - Keep `GET /account/deactivate/{confirm,cancel}` strictly read-only so corporate email link-scanners never mutate state; perform transitions atomically on `POST`.
+  - Schedule River reminder jobs (`15`, `7`, `1` day remaining) transactionally inside `ConfirmDeactivation` (`InsertTx`), bound to `DeactivatedAtUnix` with `UniqueOpts{ByArgs: true}` so reactivated users never receive stale emails.
+  - GDPR Art. 17 erasure: `AccountArchivalWorker` (every 6 hours) scrubs PII (`deleted_<id>@deleted.invalid`), clears passwords/TOTP/OAuth identities/sessions/tokens[[if .WithS3]]/S3 avatars[[end]], sets `deleted_at = NOW()`, and logs `account.permanently_closed`.
+  - Block `super_admin` self-deactivation and soft-deletion; block restoring permanently anonymized rows.
+[[- end]]
+[[- if .WithVector]]
+- **Generic HNSW Vector Search**: Index and query embeddings via `internal/vector.Store` so `hnsw.ef_search` and `hnsw.iterative_scan = 'strict_order'` are set transaction-locally and filters never underfill `Limit`.
+[[- end]]
+
+#### DON'T:
+[[- if .WithTenantRLS]]
+- **NEVER call `database.New(` inside non-test files in `internal/handlers/**`**: CI fails the build if this occurs.
+[[- end]]
+- **NEVER use GORM** or introduce auto-increment/bare UUID primary keys.
+- **NEVER execute external HTTP calls inside DB transactions** or store durable business state solely in memory.
+- **NEVER commit PII dumps or secrets** (`.env` and local seed dumps remain gitignored and `.dockerignore`d).
+[[- if .WithTurnstile]]
+
+---
+
+### Bot Protection & Cloudflare Turnstile
+
+#### DO:
+- Gate public and auth POST forms with Turnstile (`internal/auth/turnstile.go`, `internal/middleware/turnstile.go`), loading the Turnstile script strictly when `SiteKey != ""`.
+- Allow local test bypass strictly outside production; staging and production fail closed on missing keys or dummy tokens.
+
+#### DON'T:
+- **NEVER hardcode production Turnstile secrets in source.**
+- **NEVER load the Turnstile script on static or unauthenticated reading pages.**
+[[- end]]
+
+---
+
+### Static Assets, Image Formats & Live Reload
+
+#### DO:
+- **Go esbuild + Bun package management**: Bun manages `node_modules` (`package.json` + `bun.lock`); Go esbuild (`internal/assets/build`) compiles CSS/JS via `internal/assets/build/plugins/` (`tailwind.go`, `sync_static.go`, `manifest.go`).
+- **Content-hashed production manifest**: `[[.AppSlug]] assets build` fingerprints JS, CSS, fonts, and media into `static/<ASSET_MANIFEST_FILE>` (resolved via `assets.Path(ctx, "/static/...")`). `[[.AppSlug]] assets dev` omits hashing and deletes stale manifests.
+- **WebP for photographic images**: Non-email photos auto-convert to `.webp` via `sync_static.go` (`ffmpeg` `libwebp`).
+- **Preserve PNG/JPEG in `assets/images/email/`**: Email images MUST remain PNG or JPEG (never WebP) for Microsoft Outlook (Word engine) and older mobile mail clients; `assets/images/email/*` and root crawler files keep stable unhashed paths.
+- **Canonical `assets/` source**: Keep all raw images, fonts, videos, and downloads under `assets/`; `[[.AppSlug]] assets` mirrors into `static/` and cleans stale outputs each run.
+- **Air live reload**: Run `make dev` (Air proxy `:7331` → Echo v5 `:[[.Port]]` alongside `[[.AppSlug]] assets watch`).
+- **HugeIcons codegen**: Reference icons as `@components.Icon<Name>("size-4")` and run `make icons`. Never hand-edit `ui/components/icons.templ`.
+
+#### DON'T:
+- **NEVER place `.go` files inside `static/`**: Embed strictly from minimal root `static_embed.go` (`package [[.PkgName]]`).
+- **NEVER store screenshots or ephemeral test artifacts in `static/`**: Everything in `static/` embeds into the single Go binary.
+- **NEVER commit generated build assets or `static/manifest.json` to git.**
+- **NEVER commit raw UI `<svg>` icons in `.templ` files**: Use HugeIcons generated by `make icons`.
+- **NEVER add Vite, Webpack, or Node.js tooling.**
+
+---
+
+### UI, Templating & Styling (Strict Tailwind v4 & DaisyUI v5 Palette)
+
+#### DO:
+- **Markup exclusively in `.templ` files**: Zero HTML strings in `.go` files. Run `go tool templ generate` after `.templ` edits.
+- **Datastar v1 (`v1.0.5`) colon syntax**:
+  - Use `data-signals`, `data-bind`, `data-on:input__debounce.300ms`, `data-on:change`, `data-on:click__prevent`, and `el.value` (never legacy `event.target.value` or hyphenated `data-on-*`).
+  - Computed signals MUST use a colon separator (`data-computed:filterquery="..."`, NEVER `data-computed-filterquery` — Datastar splits `plugin:key` on the first colon only, so a hyphenated form is silently ignored and resolves empty).
+  - Always import Datastar via `@starfederation/datastar/bundles/datastar.js` (no root entry in v1.0.5).
+  - Ensure any `ResponseWriter` wrapper middleware around Datastar SSE handlers implements `http.Flusher` (`Flush()`), restores the underlying writer via `defer`, and skips Gzip buffering on `datastar.IsRequest(c)`.
+- **Strict DaisyUI v5 + Tailwind v4 monochrome palette (dark-first)**:
+  - **Themes**: `app-dark` (default, Vercel-style black `#000` canvas / elevated dark cards / crisp white `primary`) and `app-light` (inverted crisp black `primary` on white surfaces).
+  - **Surfaces & copy**: Use semantic DaisyUI v5 tokens (`bg-base-100`, `bg-base-200`, `bg-base-300`, `border-base-300`, `text-base-content`, `text-base-content/70`, `primary`/`primary-content`) so both dark and light themes stay high-contrast; avoid hardcoded `bg-white` / `text-neutral-900` in components.
+  - **Semantic accents**: DaisyUI v5 semantic tokens (`info`, `success`, `warning`, `error`) and pure DaisyUI v5 controls (`.input`, `.textarea`, `.select`, `.file-input`, `.badge`, `.checkbox`).
+  - **Tactile surfaces & squircles only**: Crisp `1px` borders + zero-blur solid bottom lips (`0 3px 0 0` on `.btn-*`, `.btn-square`, `.card-surface`, `.dropdown-surface`, `.stats-surface`, `.icon-tile-*`; `0 2px 0 0` on `.field-surface` / `.input` / `.select` / `.textarea` / `.file-input`) compressing on `:active`. Use squircle badges (`rounded-md` / `rounded-lg`) only.
+- **Tailwind v4 CSS authoring (`assets/css/partials/*.css`)**:
+  - Wrap custom rules in `@layer base`, `@layer components`, or `@utility`.
+  - Compose with `@apply`, native `&` CSS nesting (including nested `@media`), and Tailwind v4 functions (`--alpha()`, `--spacing()`) plus `@theme` tokens (`oklch` / `color-mix`).
+- **Accessible reusable form controls & animated feedback**: Reuse `ui/components/{email_input,phone_input,password_input,combobox,country_select,text_input,submit_button,field_feedback}.templ`. Give every input an `id`/`name`, explicit `<label for={id}>` (never wrap `<input>` + toggle `<button>` inside one `<label>`), and appropriate `autocomplete` attributes. Wrap dynamic errors, Mailcheck hints, SSE validation feedback, and password strength meters in `.feedback-collapse` (CSS Grid `0fr → 1fr` + `@starting-style` + `transition-behavior: allow-discrete`) and use `.strength-bar-fill` / `.feedback-enter` so enter/exit animations stay smooth and honor `prefers-reduced-motion: reduce`.
+- **Brand mark & mascot**: Use bare `@components.BrandMark` (monochrome sideways maintenance helmet SVG using `currentColor`, no button/card wrapper) in navbar/sidebar/auth headers and keep hero/email mascot monochrome B&W so it fits both `app-dark` and `app-light`.
+- **No card hero**: Keep homepage hero open directly on the page canvas (`bg-base-100`).
+
+#### DON'T:
+- **NEVER attach `data-on:submit` to native HTML `<form method="POST">` elements**: Datastar v1.0.5 unconditionally calls `evt.preventDefault()` on `HTMLFormElement` `data-on:submit`, silently blocking real form submission.
+- **NEVER use prohibited Tailwind color presets**: Do NOT use `slate-*`, `zinc-*`, `stone-*`, `amber-*`, `blue-*` (or `emerald-*` in Admin).
+- **NEVER use arbitrary bracketed hex colors (`bg-[#...]`, `text-[#...]`), pill badges (`rounded-full` on badges/status pills), or deprecated DaisyUI v4 `*-bordered` classes.**
+- **NEVER write flat unlayered custom CSS selectors, raw `rgba()` opacity hacks, or hardcoded hex colors (`#...`, `slate`/`zinc`/`stone` tones) in `assets/css/partials/*.css`.**
+
+---
+
+### Documentation, Comments & Runnable Examples
+
+#### DO:
+- **Package docs (`doc.go`)**: Put package-level comments in `doc.go` starting with `// Package <name>` directly above `package <name>` with no blank lines.
+- **Exported symbols**: Document every exported type/function starting with its exact name (e.g. `// Parse reads input and returns a [Config].`), covering inputs, outputs, and edge cases.
+- **Go Doc syntax**: Reference symbols in brackets (`[Config]`, `[io.Reader]`), use `# Title` headings, indent lists/code by 2 spaces, and define URLs at the bottom.
+- **Complex logic**: Prelude non-obvious code blocks with brief step-by-step `//` comments explaining why.
+- **Runnable examples (`example_test.go`)**: Place runnable examples in `package <name>_test` (`Example()`, `Example<Func>()`, `Example<Type>_<Method>()`) ending with exact `// Output:`. Verify via `go tool gotestsum -v -run ^Example ./...` and `go doc -all .`.
+
+#### DON'T:
+- **NEVER** leave exported functions undocumented or comment obvious lines of code.
+- **NEVER** put implementation code, types, or functions in `doc.go`, or duplicate package comments across sibling `.go` files.
+- **NEVER** leave blank lines between a doc comment and its declaration.
+- **NEVER** use Markdown formatting (`**bold**`, backticks, fenced code blocks) inside Go doc comments.
+- **NEVER** put `Test*`/`Benchmark*` functions, network calls, external file access, or panics inside `example_test.go`.
+
+---
+
+## Verification Before Completion
+
+Run and confirm every check passes before marking work done:
+
+```bash
+make check-generated
+go tool sqlc diff
+go build ./...
+go vet ./...
+make lint
+make test
+```
+
+When changing UI templates, CSS, JS, Datastar SSE flows, auth, or middleware, also verify live behavior against `make dev` in a real browser (checking console errors, DevTools issues, network status codes, CSP headers, and interactive states).

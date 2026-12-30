@@ -1,0 +1,32 @@
+package middleware
+
+import (
+	"net/http"
+
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/auth"
+)
+
+// Turnstile gates public and auth POST forms with Cloudflare Turnstile verification.
+func Turnstile(verifier *auth.TurnstileVerifier) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			if c.Request().Method != http.MethodPost || verifier == nil {
+				return next(c)
+			}
+
+			token := c.FormValue("cf-turnstile-response")
+
+			ok, err := verifier.VerifyToken(c.Request().Context(), token, c.RealIP())
+			if err != nil || !ok {
+				return echo.NewHTTPError(
+					http.StatusForbidden,
+					"Bot verification failed. Please retry.",
+				)
+			}
+
+			return next(c)
+		}
+	}
+}

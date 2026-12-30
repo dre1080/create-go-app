@@ -1,0 +1,199 @@
+package validator
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+
+	govalidator "github.com/go-playground/validator/v10"
+)
+
+// ValidationResult collects friendly field errors keyed by HTML form input name.
+type ValidationResult struct {
+	Fields  map[string]string
+	Summary string
+}
+
+// HasErrors reports whether any field failed validation.
+func (r *ValidationResult) HasErrors() bool {
+	return r != nil && (len(r.Fields) > 0 || r.Summary != "")
+}
+
+// Field returns the friendly error message for name, or "".
+func (r *ValidationResult) Field(name string) string {
+	if r == nil || r.Fields == nil {
+		return ""
+	}
+
+	return r.Fields[name]
+}
+
+// SetField records a custom validation error for name.
+func (r *ValidationResult) SetField(name, message string) {
+	if r.Fields == nil {
+		r.Fields = make(map[string]string)
+	}
+
+	if _, exists := r.Fields[name]; !exists {
+		r.Fields[name] = message
+	}
+
+	if r.Summary == "" {
+		r.Summary = message
+	}
+}
+
+var (
+	formValidatorOnce sync.Once
+	formValidator     *govalidator.Validate
+)
+
+func getFormValidator() *govalidator.Validate {
+	formValidatorOnce.Do(func() {
+		v := govalidator.New(govalidator.WithRequiredStructEnabled())
+		v.RegisterTagNameFunc(func(fld reflect.StructField) string {
+			name, _, _ := strings.Cut(fld.Tag.Get("form"), ",")
+			if name == "" || name == "-" {
+				return fld.Name
+			}
+
+			return name
+		})
+
+		_ = v.RegisterValidation("work_email", func(fl govalidator.FieldLevel) bool {
+			ok, _ := ValidateEmailSyntax(fl.Field().String())
+			return ok
+		})
+		_ = v.RegisterValidation("e164_phone", func(fl govalidator.FieldLevel) bool {
+			val := strings.TrimSpace(fl.Field().String())
+			if val == "" {
+				return true
+			}
+
+			_, err := ValidateAndFormatE164(val, "US")
+
+			return err == nil
+		})
+		_ = v.RegisterValidation("http_or_local_url", func(fl govalidator.FieldLevel) bool {
+			raw := strings.TrimSpace(fl.Field().String())
+			if raw == "" {
+				return true
+			}
+
+			if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+				return true
+			}
+
+			u, err := url.Parse(raw)
+
+			return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+		})
+
+		formValidator = v
+	})
+
+	return formValidator
+}
+
+// ValidateForm validates any typed form struct using go-playground/validator/v10.
+func ValidateForm(form any) *ValidationResult {
+	res := &ValidationResult{Fields: make(map[string]string)}
+
+	err := getFormValidator().Struct(form)
+	if err == nil {
+		return res
+	}
+
+	var valErrs govalidator.ValidationErrors
+	if !errors.As(err, &valErrs) {
+		res.Summary = "Please review the highlighted fields and try again."
+		return res
+	}
+
+	labels := structFieldLabels(form)
+	for _, fe := range valErrs {
+		key := fe.Field()
+		label := labels[key]
+		if label == "" {
+			label = humanizeField(key)
+		}
+
+		res.SetField(key, friendlyTagMessage(fe, label))
+	}
+
+	return res
+}
+
+func structFieldLabels(form any) map[string]string {
+	out := make(map[string]string)
+	t := reflect.TypeOf(form)
+	if t == nil {
+		return out
+	}
+
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if t.Kind() != reflect.Struct {
+		return out
+	}
+
+	for f := range t.Fields() {
+		key, _, _ := strings.Cut(f.Tag.Get("form"), ",")
+		if key == "" || key == "-" {
+			key = f.Name
+		}
+
+		if lbl := f.Tag.Get("label"); lbl != "" {
+			out[key] = lbl
+		}
+	}
+
+	return out
+}
+
+func humanizeField(name string) string {
+	parts := strings.Split(strings.ReplaceAll(name, "-", "_"), "_")
+	for i, p := range parts {
+		if p != "" {
+			parts[i] = strings.ToUpper(p[:1]) + strings.ToLower(p[1:])
+		}
+	}
+
+	return strings.Join(parts, " ")
+}
+
+func friendlyTagMessage(fe govalidator.FieldError, label string) string {
+	switch fe.Tag() {
+	case "required":
+		return fmt.Sprintf("Please enter your %s.", strings.ToLower(label))
+	case "email":
+		return "Please enter a valid email address."
+	case "work_email":
+		_, msg := ValidateEmailSyntax(fmt.Sprint(fe.Value()))
+		if msg != "" {
+			return msg
+		}
+
+		return "Please enter a valid email address."
+
+	case "e164_phone":
+		return "Please enter a valid phone number."
+	case "min":
+		return fmt.Sprintf("%s must be at least %s characters long.", label, fe.Param())
+	case "max":
+		return fmt.Sprintf("%s must be %s characters or fewer.", label, fe.Param())
+	case "eqfield":
+		return "Values do not match."
+	case "oneof":
+		return fmt.Sprintf("Please select a valid %s.", strings.ToLower(label))
+	case "http_or_local_url":
+		return fmt.Sprintf("%s must start with https:// or /.", label)
+	default:
+		return fmt.Sprintf("Please check your %s and try again.", strings.ToLower(label))
+	}
+}

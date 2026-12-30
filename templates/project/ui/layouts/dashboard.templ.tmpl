@@ -1,0 +1,125 @@
+package layouts
+
+import (
+	"context"
+
+	"[[.ModulePath]]/internal/assets"
+	"[[.ModulePath]]/internal/rbac"
+	"[[.ModulePath]]/ui/components"
+)
+
+func currentRole(ctx context.Context) rbac.Role {
+	raw, _ := ctx.Value(UserRoleContextKey).(string)
+	r, _ := rbac.ParseRole(raw)
+	return r
+}
+
+templ Dashboard(title string) {
+	<!DOCTYPE html>
+	<html lang="en" data-theme="app-dark" nonce={ templ.GetNonce(ctx) }>
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="color-scheme" content="dark light"/>
+			<title>{ title } — [[.Name]]</title>
+			<link rel="icon" type="image/svg+xml" href={ assets.Path(ctx, "/static/images/favicon.svg") }/>
+			<link rel="icon" type="image/x-icon" href={ assets.Path(ctx, "/static/images/favicon.ico") }/>
+			<link rel="icon" type="image/png" sizes="64x64" href={ assets.Path(ctx, "/static/images/favicon.png") }/>
+			<link rel="apple-touch-icon" sizes="180x180" href={ assets.Path(ctx, "/static/images/apple-touch-icon.png") }/>
+			<link rel="preload" as="font" type="font/woff2" href={ assets.Path(ctx, "/static/css/files/figtree-latin-wght-normal.woff2") } crossorigin/>
+			<link rel="stylesheet" href={ assets.Path(ctx, "/static/css/output.css") }/>
+			<script nonce={ templ.GetNonce(ctx) }>
+				(function(){try{var t=localStorage.getItem('app-theme');if(t==='app-light'||t==='app-dark'){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t==='app-dark'?'dark':'light';}}catch(e){}})();
+			</script>
+			<script type="module" nonce={ templ.GetNonce(ctx) } src={ assets.Path(ctx, "/static/js/app.js") } defer></script>
+		</head>
+		<body
+			class="min-h-screen bg-base-100 font-sans text-base-content antialiased selection:bg-primary selection:text-primary-content"
+			data-signals="{ _railCollapsed: false }"
+		>
+			<div class="flex min-h-screen">
+				<aside
+					class="dashboard-rail hidden shrink-0 flex-col border-r border-base-300 bg-base-200 lg:flex"
+					data-class:is-collapsed="$_railCollapsed"
+				>
+					<div class="flex h-16 items-center justify-between border-b border-base-300 px-4">
+						<a href="/dashboard" class="flex items-center gap-2 font-display text-base font-bold text-base-content" data-show="!$_railCollapsed">
+							@components.BrandMark("size-6 shrink-0 text-base-content")
+							<span>[[.Name]]</span>
+						</a>
+						<button
+							type="button"
+							aria-label="Toggle sidebar"
+							class="btn btn-square btn-ghost btn-sm"
+							data-on:click="$_railCollapsed = !$_railCollapsed"
+						>
+							@components.IconSidebarLeft01("size-4")
+						</button>
+					</div>
+					<ul class="menu flex-1 gap-1 p-3 text-sm font-medium">
+						<li>
+							<a href="/dashboard" class="rail-link rounded-lg">
+								@components.IconDashboardSquare01("size-4")
+								<span data-show="!$_railCollapsed">Dashboard</span>
+							</a>
+						</li>
+						if currentRole(ctx).Can(rbac.ObjAdminConsole, rbac.ActRead) {
+							<li>
+								<a href="/admin" class="rail-link rounded-lg">
+									@components.IconShield01("size-4")
+									<span data-show="!$_railCollapsed">Admin Overview</span>
+								</a>
+							</li>
+							<li>
+								<a href="/admin/users" class="rail-link rounded-lg">
+									@components.IconUserMultiple02("size-4")
+									<span data-show="!$_railCollapsed">Users</span>
+								</a>
+							</li>
+						}
+						[[- if .WithJobs]]
+						if currentRole(ctx).Can(rbac.ObjSystemJobs, rbac.ActRead) {
+							<li>
+								<a href="/admin/system/jobs" class="rail-link rounded-lg">
+									@components.IconTask01("size-4")
+									<span data-show="!$_railCollapsed">Background Jobs</span>
+								</a>
+							</li>
+						}
+						[[- end]]
+					</ul>
+					<div class="space-y-2 border-t border-base-300 p-3">
+						<button
+							type="button"
+							aria-label="Toggle color theme"
+							data-on:click="window.toggleAppTheme && window.toggleAppTheme()"
+							class="btn w-full btn-ghost btn-sm"
+						>
+							<span class="theme-icon-sun" aria-hidden="true">
+								@components.IconSun02("size-4")
+							</span>
+							<span class="theme-icon-moon" aria-hidden="true">
+								@components.IconMoon02("size-4")
+							</span>
+							<span data-show="!$_railCollapsed">Switch theme</span>
+						</button>
+						<form method="POST" action="/logout">
+							<button type="submit" class="btn w-full btn-outline btn-sm">
+								<span data-show="!$_railCollapsed">Sign out</span>
+								@components.IconLogout01("size-4")
+							</button>
+						</form>
+					</div>
+				</aside>
+				<main class="flex-1 p-6 lg:p-10">
+					if msg, ok := currentFlash(ctx); ok {
+						<div class="mb-6">
+							@components.Alert(string(msg.Variant), msg.Text)
+						</div>
+					}
+					{ children... }
+				</main>
+			</div>
+		</body>
+	</html>
+}

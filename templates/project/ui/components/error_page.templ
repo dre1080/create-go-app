@@ -1,0 +1,23 @@
+package components
+
+import "strconv"
+
+templ ErrorPage(code int, message string) {
+	<!DOCTYPE html>
+	<html lang="en" data-theme="app-dark">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="color-scheme" content="dark light"/>
+			<title>Error { strconv.Itoa(code) }</title>
+		</head>
+		<body class="flex min-h-screen items-center justify-center bg-base-100 p-6 font-sans text-base-content">
+			<div class="w-full max-w-md space-y-4 card-surface p-8 text-center">
+				<span class="badge mx-auto badge-soft font-mono text-xs badge-error">{ strconv.Itoa(code) }</span>
+				<h1 class="font-display text-2xl font-bold">Something went wrong</h1>
+				<p class="text-sm text-base-content/70">{ message }</p>
+				<a href="/" class="btn btn-primary btn-sm">Back to home</a>
+			</div>
+		</body>
+	</html>
+}

@@ -1,0 +1,168 @@
+package session
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/ids"
+)
+
+const storageTimeout = 3 * time.Second
+
+type writeMode uint8
+
+const (
+	writeInsert writeMode = iota
+	writeUpdate
+)
+
+type writeModeKey struct{}
+
+type writeExpirationKey struct{}
+
+type writeUserIDKey struct{}
+
+// TokenStorage persists hashed session tokens in PostgreSQL.
+type TokenStorage interface {
+	Get(ctx context.Context, rawToken string) ([]byte, error)
+	Set(ctx context.Context, rawToken string, data []byte, expiration time.Duration) error
+	Delete(ctx context.Context, rawToken string) error
+}
+
+type postgresStorage struct {
+	pool *pgxpool.Pool
+	now  func() time.Time
+}
+
+func hashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func storageContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+
+	return context.WithTimeout(parent, storageTimeout)
+}
+
+func (s *postgresStorage) Get(parent context.Context, rawToken string) ([]byte, error) {
+	if rawToken == "" {
+		return nil, nil
+	}
+
+	ctx, cancel := storageContext(parent)
+	defer cancel()
+
+	row, err := database.New(s.pool).
+		GetSessionByTokenHash(ctx, database.GetSessionByTokenHashParams{
+			TokenHash: hashToken(rawToken),
+			ExpiresAt: pgtype.Timestamptz{Time: s.now(), Valid: true},
+		})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return row.Data, nil
+}
+
+func (s *postgresStorage) Set(
+	parent context.Context,
+	rawToken string,
+	data []byte,
+	expiration time.Duration,
+) error {
+	if rawToken == "" || len(data) == 0 {
+		return nil
+	}
+
+	ctx, cancel := storageContext(parent)
+	defer cancel()
+
+	now := s.now()
+	deadline := now.Add(expiration)
+
+	if limit, ok := ctx.Value(writeExpirationKey{}).(time.Time); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+
+	if !now.Before(deadline) {
+		return errors.New("session expired")
+	}
+
+	expiresAt := pgtype.Timestamptz{Time: deadline, Valid: true}
+	queries := database.New(s.pool)
+	tokHash := hashToken(rawToken)
+	mode, _ := ctx.Value(writeModeKey{}).(writeMode)
+
+	if mode == writeUpdate {
+		affected, err := queries.UpdateSessionData(ctx, database.UpdateSessionDataParams{
+			TokenHash: tokHash,
+			Data:      data,
+			ExpiresAt: expiresAt,
+			ExpiresAt_2: pgtype.Timestamptz{
+				Time:  now,
+				Valid: true,
+			},
+		})
+		if err != nil {
+			return err
+		}
+
+		if affected != 1 {
+			return errors.New("session is no longer active")
+		}
+
+		return nil
+	}
+
+	userID, _ := ctx.Value(writeUserIDKey{}).(string)
+
+	sesID, err := ids.NewSession()
+	if err != nil {
+		return err
+	}
+
+	affected, err := queries.InsertSessionIfAbsent(ctx, database.InsertSessionIfAbsentParams{
+		ID:        sesID,
+		TokenHash: tokHash,
+		UserID:    userID,
+		Data:      data,
+		ExpiresAt: expiresAt,
+	})
+	if err != nil {
+		return err
+	}
+
+	if affected != 1 {
+		return errors.New("session could not be created")
+	}
+
+	return nil
+}
+
+func (s *postgresStorage) Delete(parent context.Context, rawToken string) error {
+	if rawToken == "" {
+		return nil
+	}
+
+	ctx, cancel := storageContext(parent)
+	defer cancel()
+
+	_, err := database.New(s.pool).DeleteSessionByTokenHash(ctx, hashToken(rawToken))
+
+	return err
+}

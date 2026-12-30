@@ -1,0 +1,98 @@
+package cli
+
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	"[[.ModulePath]]/internal/assets/build"
+	"[[.ModulePath]]/internal/config"
+)
+
+func newAssetsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "assets",
+		GroupID: groupAssets,
+		Short:   "Build, watch, and generate frontend assets",
+	}
+
+	cmd.AddCommand(
+		newAssetsBuildCmd(),
+		newAssetsDevCmd(),
+		newAssetsWatchCmd(),
+		newAssetsIconsCmd(),
+	)
+
+	return cmd
+}
+
+func assetOptions(prod bool) build.Options {
+	manifestFile := ""
+	if cfg, err := config.Load(); err == nil {
+		manifestFile = cfg.ManifestFile
+	}
+
+	return build.Options{RootDir: ".", ManifestFile: manifestFile, Prod: prod}
+}
+
+func newAssetsBuildCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "build",
+		Short: "Compile minified, content-hashed production assets and manifest",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return build.Build(cmd.Context(), assetOptions(true))
+		},
+	}
+}
+
+func newAssetsDevCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "dev",
+		Short: "Compile unhashed development assets and clear stale manifests",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return build.Build(cmd.Context(), assetOptions(false))
+		},
+	}
+}
+
+func newAssetsWatchCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "watch",
+		Short: "Watch assets/ and ui/ and rebuild incrementally",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return build.Watch(cmd.Context(), assetOptions(false))
+		},
+	}
+}
+
+func newAssetsIconsCmd() *cobra.Command {
+	var root string
+
+	cmd := &cobra.Command{
+		Use:   "icons",
+		Short: "Generate HugeIcons Templ components from node_modules",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			n, err := build.GenerateHugeIconsTempl(root)
+			if err != nil {
+				return fmt.Errorf("hugeicons generation failed: %w", err)
+			}
+
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"generated %d HugeIcons into ui/components/icons.templ\n",
+				n,
+			)
+
+			return nil
+		},
+	}
+
+	cmd.Flags().
+		StringVar(&root, "root", ".", "Repository root containing node_modules and ui/components")
+
+	return cmd
+}

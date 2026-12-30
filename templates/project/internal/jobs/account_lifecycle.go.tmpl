@@ -1,0 +1,297 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+
+	"[[.ModulePath]]/internal/auth"
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/ids"
+	"[[.ModulePath]]/internal/mailer"
+[[- if .WithS3]]
+	"[[.ModulePath]]/internal/storage"
+[[- end]]
+)
+
+// DeactivationReminderArgs schedules a grace-period reminder email at 15, 7, or 1 day remaining.
+// DeactivatedAtUnix binds the job to the exact deactivation cycle so reactivated users never get stale emails.
+type DeactivationReminderArgs struct {
+	UserID            string `json:"user_id"`
+	DeactivatedAtUnix int64  `json:"deactivated_at_unix"`
+	DaysRemaining     int    `json:"days_remaining"`
+}
+
+func (DeactivationReminderArgs) Kind() string { return "deactivation_reminder" }
+
+func (DeactivationReminderArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue: QueueCritical,
+		UniqueOpts: river.UniqueOpts{
+			ByArgs: true,
+		},
+	}
+}
+
+// DeactivationReminderWorker sends grace-period reminders if the user remains in the same deactivation cycle.
+type DeactivationReminderWorker struct {
+	river.WorkerDefaults[DeactivationReminderArgs]
+	pool        *pgxpool.Pool
+	mail        *mailer.Client
+	baseURL     string
+	gracePeriod time.Duration
+}
+
+// NewDeactivationReminderWorker constructs a DeactivationReminderWorker.
+func NewDeactivationReminderWorker(
+	pool *pgxpool.Pool,
+	mail *mailer.Client,
+	baseURL string,
+	gracePeriod time.Duration,
+) *DeactivationReminderWorker {
+	return &DeactivationReminderWorker{
+		pool:        pool,
+		mail:        mail,
+		baseURL:     strings.TrimRight(baseURL, "/"),
+		gracePeriod: gracePeriod,
+	}
+}
+
+// Work verifies the account is still in the matching deactivation cycle before dispatching the reminder email.
+func (w *DeactivationReminderWorker) Work(
+	ctx context.Context,
+	job *river.Job[DeactivationReminderArgs],
+) error {
+	if job == nil || w.mail == nil {
+		return nil
+	}
+
+	args := job.Args
+	queries := database.New(w.pool)
+
+	user, err := queries.GetUserByIDIncludingDeactivated(ctx, args.UserID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+
+		return fmt.Errorf("load user %s for deactivation reminder: %w", args.UserID, err)
+	}
+
+	if !user.DeactivatedAt.Valid || user.DeletedAt.Valid {
+		return nil
+	}
+
+	if user.DeactivatedAt.Time.Unix() != args.DeactivatedAtUnix {
+		return nil
+	}
+
+	purgeAt := auth.EffectivePurgeAt(user.DeactivatedAt, user.DeactivationPurgeAt, w.gracePeriod)
+
+	body, err := w.mail.RenderDeactivationReminder(
+		user.FullName,
+		args.DaysRemaining,
+		purgeAt,
+		w.baseURL+"/login",
+	)
+	if err != nil {
+		return fmt.Errorf("render deactivation reminder: %w", err)
+	}
+
+	subject := fmt.Sprintf(
+		"Reminder: %d days left to keep your [[.Name]] account",
+		args.DaysRemaining,
+	)
+	if args.DaysRemaining == 1 {
+		subject = "Final reminder: 24 hours left before your [[.Name]] account closes"
+	}
+
+	if err := w.mail.Send(ctx, user.Email, user.FullName, subject, body); err != nil {
+		return fmt.Errorf("send deactivation reminder: %w", err)
+	}
+
+	slog.Info(
+		"sent deactivation reminder",
+		"user_id",
+		user.ID,
+		"days_remaining",
+		args.DaysRemaining,
+	)
+
+	return nil
+}
+
+// AccountArchivalArgs triggers periodic archival and GDPR PII anonymization of expired deactivated accounts.
+type AccountArchivalArgs struct{}
+
+func (AccountArchivalArgs) Kind() string { return "account_archival" }
+
+func (AccountArchivalArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: QueueMaintenance}
+}
+
+// AccountArchivalWorker permanently soft-deletes and scrubs PII for accounts past their grace period.
+type AccountArchivalWorker struct {
+	river.WorkerDefaults[AccountArchivalArgs]
+	pool    *pgxpool.Pool
+	mail    *mailer.Client
+	client  *river.Client[pgx.Tx]
+[[- if .WithS3]]
+	storage *storage.Client
+[[- end]]
+	baseURL string
+}
+
+// NewAccountArchivalWorker constructs an AccountArchivalWorker.
+func NewAccountArchivalWorker(
+	pool *pgxpool.Pool,
+	mail *mailer.Client,
+[[- if .WithS3]]
+	st *storage.Client,
+[[- end]]
+	baseURL string,
+) *AccountArchivalWorker {
+	return &AccountArchivalWorker{
+		pool:    pool,
+		mail:    mail,
+[[- if .WithS3]]
+		storage: st,
+[[- end]]
+		baseURL: strings.TrimRight(baseURL, "/"),
+	}
+}
+
+// WithClient attaches the River client so closure emails enqueue onto QueueCritical.
+func (w *AccountArchivalWorker) WithClient(c *river.Client[pgx.Tx]) {
+	w.client = c
+}
+
+// Timeout allows up to 5 minutes to finalize a batch of up to 100 expired accounts.
+func (*AccountArchivalWorker) Timeout(*river.Job[AccountArchivalArgs]) time.Duration {
+	return 5 * time.Minute
+}
+
+// Work anonymizes and closes up to 100 accounts whose deactivation_purge_at deadline has elapsed.
+func (w *AccountArchivalWorker) Work(ctx context.Context, _ *river.Job[AccountArchivalArgs]) error {
+	due, err := database.New(w.pool).ListUsersDueForPermanentDeletion(ctx, 100)
+	if err != nil {
+		return fmt.Errorf("list users due for permanent deletion: %w", err)
+	}
+
+	closed := 0
+	for _, u := range due {
+		origEmail := u.Email
+		origName := u.FullName
+		origAvatar := u.AvatarURL
+
+		if err := w.finalizeAccount(ctx, u.ID); err != nil {
+			slog.Error("finalize expired deactivated account failed", "user_id", u.ID, "error", err)
+			continue
+		}
+
+		closed++
+[[- if .WithS3]]
+
+		if w.storage != nil && origAvatar != "" {
+			delCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if delErr := w.storage.DeleteObject(delCtx, origAvatar); delErr != nil {
+				slog.Warn("delete archived avatar failed", "user_id", u.ID, "error", delErr)
+			}
+
+			cancel()
+		}
+[[- else]]
+		_ = origAvatar
+[[- end]]
+
+		if w.mail != nil && origEmail != "" {
+			body, gErr := w.mail.RenderAccountClosed(origName, w.baseURL+"/register")
+			if gErr == nil {
+				subject := "Your [[.Name]] account has been permanently closed"
+				if w.client != nil {
+					if _, insErr := w.client.Insert(ctx, EmailJobArgs{
+						ToEmail:  origEmail,
+						ToName:   origName,
+						Subject:  subject,
+						HTMLBody: body,
+					}, nil); insErr != nil {
+						slog.Warn("enqueue closure email failed", "user_id", u.ID, "error", insErr)
+					}
+				} else if sErr := w.mail.Send(ctx, origEmail, origName, subject, body); sErr != nil {
+					slog.Warn("send closure email failed", "user_id", u.ID, "error", sErr)
+				}
+			}
+		}
+	}
+
+	if closed > 0 {
+		slog.Info("finalized expired deactivated accounts", "count", closed)
+	}
+
+	return nil
+}
+
+func (w *AccountArchivalWorker) finalizeAccount(ctx context.Context, userID string) error {
+	anonEmail := fmt.Sprintf("deleted_%s@deleted.invalid", userID)
+
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin archival tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+[[- if .WithTenantRLS]]
+
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.bypass_rls', 'on', true)"); err != nil {
+		return fmt.Errorf("enable rls bypass for archival: %w", err)
+	}
+[[- end]]
+
+	qtx := database.New(w.pool).WithTx(tx)
+
+	if err := qtx.DeleteUserSessions(ctx, userID); err != nil {
+		return fmt.Errorf("delete sessions: %w", err)
+	}
+
+	if err := qtx.DeleteAllAuthTokensForUser(ctx, userID); err != nil {
+		return fmt.Errorf("delete auth tokens: %w", err)
+	}
+[[- if .WithOAuth]]
+
+	if err := qtx.DeleteUserIdentitiesByUserID(ctx, userID); err != nil {
+		return fmt.Errorf("delete oauth identities: %w", err)
+	}
+[[- end]]
+
+	if err := qtx.SoftDeleteAndAnonymizeUser(ctx, database.SoftDeleteAndAnonymizeUserParams{
+		ID:    userID,
+		Email: anonEmail,
+	}); err != nil {
+		return fmt.Errorf("soft delete and anonymize user: %w", err)
+	}
+
+	if auditID, idErr := ids.NewAuditLog(); idErr == nil {
+		_, _ = qtx.CreateAuditLog(ctx, database.CreateAuditLogParams{
+			ID:         auditID,
+			ActorID:    pgtype.Text{Valid: false},
+			Action:     "account.permanently_closed",
+			TargetType: "user",
+			TargetID:   userID,
+			IPAddress:  "",
+			Metadata:   []byte(`{"reason":"grace_period_expired"}`),
+		})
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit archival tx: %w", err)
+	}
+
+	return nil
+}

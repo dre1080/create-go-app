@@ -1,0 +1,31 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+
+	"[[.ModulePath]]/internal/assets/build"
+	"[[.ModulePath]]/internal/config"
+)
+
+func main() {
+	prod := flag.Bool("prod", false, "Build minified, content-hashed production assets")
+
+	flag.Parse()
+
+	manifestFile := ""
+	if cfg, err := config.Load(); err == nil {
+		manifestFile = cfg.ManifestFile
+	}
+
+	if err := build.Build(context.Background(), build.Options{
+		RootDir:      ".",
+		ManifestFile: manifestFile,
+		Prod:         *prod,
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+}

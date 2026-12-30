@@ -1,0 +1,44 @@
+package dashboard
+
+import (
+[[- if .WithAccountLifecycle]]
+	"time"
+[[- end]]
+
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/handlers/web"
+	"[[.ModulePath]]/internal/middleware"
+	"[[.ModulePath]]/internal/rbac"
+	pages "[[.ModulePath]]/ui/pages/dashboard"
+)
+
+// Handler serves the authenticated member workspace under /dashboard.
+type Handler struct {
+	deps *web.Deps
+}
+
+// New constructs a dashboard Handler.
+func New(deps *web.Deps) *Handler { return &Handler{deps: deps} }
+
+// RegisterRoutes mounts /dashboard routes protected by Casbin v3 RBAC.
+func (h *Handler) RegisterRoutes(g *echo.Group) {
+	dash := g.Group("/dashboard", middleware.RequirePolicy(rbac.ObjDashboard, rbac.ActRead))
+	dash.GET("", h.Index)
+}
+
+// Index renders the member workspace home.
+func (h *Handler) Index(c *echo.Context) error {
+	user, _ := middleware.GetUser(c)
+[[- if .WithAccountLifecycle]]
+
+	graceDays := int(h.deps.Config.AccountGracePeriod / (24 * time.Hour))
+	if graceDays <= 0 {
+		graceDays = 30
+	}
+
+	return web.Render(c, pages.Index(user.FullName, user.Role, graceDays))
+[[- else]]
+	return web.Render(c, pages.Index(user.FullName, user.Role))
+[[- end]]
+}

@@ -1,0 +1,106 @@
+package validate
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/labstack/echo/v5"
+	"github.com/starfederation/datastar-go/datastar"
+
+	"[[.ModulePath]]/internal/validator"
+	"[[.ModulePath]]/ui/components"
+)
+
+var validTargetIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
+
+func sanitizeTargetID(raw, fallback, requiredSuffix string) string {
+	id := strings.TrimSpace(raw)
+	if !validTargetIDRe.MatchString(id) || !strings.HasSuffix(id, requiredSuffix) {
+		return fallback
+	}
+
+	return id
+}
+
+// Handler serves debounced Datastar v1 live field validation SSE endpoints.
+type Handler struct{}
+
+// New constructs a validation Handler.
+func New() *Handler { return &Handler{} }
+
+// RegisterRoutes mounts live validation SSE endpoints.
+func (h *Handler) RegisterRoutes(g *echo.Group) {
+	g.POST("/validate/email", h.Email)
+	g.POST("/validate/password", h.Password)
+}
+
+type emailSignals struct {
+	Email        string `json:"email"`
+	EmailFieldID string `json:"emailFieldID"`
+}
+
+type emailPatchSignals struct {
+	EmailValid bool `json:"_emailValid"`
+}
+
+// Email validates email syntax and disposable domains without leaking account existence.
+func (*Handler) Email(c *echo.Context) error {
+	sig := &emailSignals{}
+	if err := datastar.ReadSignals(c.Request(), sig); err != nil {
+		sig.Email = c.FormValue("email")
+	}
+
+	email := strings.TrimSpace(strings.ToLower(sig.Email))
+	fieldID := sanitizeTargetID(sig.EmailFieldID, "email-feedback", "-feedback")
+
+	valid := true
+	msg := ""
+	if email != "" {
+		valid, msg = validator.ValidateEmailSyntax(email)
+	}
+
+	sse := datastar.NewSSE(c.Response(), c.Request())
+	if err := sse.PatchElementTempl(
+		components.FieldValidationFeedback(fieldID, msg, email != "" && valid),
+	); err != nil {
+		return fmt.Errorf("patch email feedback: %w", err)
+	}
+
+	return sse.MarshalAndPatchSignals(emailPatchSignals{EmailValid: valid})
+}
+
+type passwordSignals struct {
+	Password        string `json:"password"`
+	FullName        string `json:"fullName"`
+	Email           string `json:"email"`
+	PasswordFieldID string `json:"passwordFieldID"`
+}
+
+type passwordPatchSignals struct {
+	PasswordValid bool `json:"_passwordValid"`
+	PasswordScore int  `json:"_passwordScore"`
+}
+
+// Password streams debounced zxcvbn password strength analysis and guidance.
+func (*Handler) Password(c *echo.Context) error {
+	sig := &passwordSignals{}
+	if err := datastar.ReadSignals(c.Request(), sig); err != nil {
+		sig.Password = c.FormValue("password")
+	}
+
+	fieldID := sanitizeTargetID(sig.PasswordFieldID, "password-strength", "-strength")
+	fb := validator.EvaluatePassword(sig.Password, sig.FullName, sig.Email)
+
+	sse := datastar.NewSSE(c.Response(), c.Request())
+	if err := sse.PatchElementTempl(
+		components.PasswordStrengthMeter(fieldID, sig.Password != "", fb),
+	); err != nil {
+		return fmt.Errorf("patch password strength: %w", err)
+	}
+
+	return sse.MarshalAndPatchSignals(passwordPatchSignals{
+		PasswordValid: fb.Acceptable,
+		PasswordScore: fb.Score,
+	})
+}

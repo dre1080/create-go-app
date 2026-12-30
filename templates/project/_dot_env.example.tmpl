@@ -1,0 +1,53 @@
+APP_ENV=development
+PORT=[[.Port]]
+BASE_URL=http://localhost:[[.Port]]
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/[[.DBName]]_dev?sslmode=disable
+SESSION_SECRET_KEY=development-secret-key-must-be-32-bytes!
+[[- if .WithAuth]]
+SUPER_ADMIN_EMAIL=[[.AdminEmail]]
+SUPER_ADMIN_NAME=[[.AdminName]]
+SUPER_ADMIN_PASSWORD=
+PASSWORD_RESET_TTL=1h
+[[- end]]
+[[- if .WithAccountLifecycle]]
+ACCOUNT_GRACE_PERIOD=720h
+[[- end]]
+SKIP_CONTAINERS=false
+NO_COLOR=false
+ASSET_MANIFEST_FILE=manifest.json
+[[- if eq .AssetMode "cdn"]]
+ASSETS_CDN_URL=
+[[- end]]
+[[- if .WithSentry]]
+SENTRY_DSN=
+SENTRY_TRACES_SAMPLE_RATE=0.1
+[[- end]]
+[[- if .WithEmail]]
+EMAIL_API_KEY=
+SMTP_HOST=localhost
+SMTP_PORT=1025
+EMAIL_FROM_EMAIL=noreply@[[.Domain]]
+EMAIL_FROM_NAME=[[.Name]]
+[[- end]]
+[[- if .WithS3]]
+STORAGE_BACKEND=s3
+S3_ENDPOINT=
+S3_REGION=auto
+S3_BUCKET=[[.AppSlug]]-assets
+S3_ACCESS_KEY_ID=
+S3_SECRET_ACCESS_KEY=
+S3_PUBLIC_URL=
+S3_FORCE_PATH_STYLE=false
+[[- end]]
+[[- if .WithTurnstile]]
+TURNSTILE_SITE_KEY=1x00000000000000000000AA
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+[[- end]]
+[[- if .WithOAuth]]
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+MICROSOFT_CLIENT_ID=
+MICROSOFT_CLIENT_SECRET=
+[[- end]]

@@ -1,0 +1,105 @@
+diff --git a/dist/templ-ast-to-eslint-ast.js b/dist/templ-ast-to-eslint-ast.js
+index 91be9c70413c36e05fe72dcdb876cd87d0b595b6..e5e7ff92f35633e6608161679c7e688ec70621fe 100644
+--- a/dist/templ-ast-to-eslint-ast.js
++++ b/dist/templ-ast-to-eslint-ast.js
+@@ -18,24 +18,7 @@ export function convertToESLintAST(templAST) {
+         if (node.type !== "HTMLTemplate") {
+             continue;
+         }
+-        for (const child of node.Children) {
+-            try {
+-                const converted = convertChild(child);
+-                if (converted) {
+-                    children.push(converted);
+-                    // Only Element nodes have TrailingSpace
+-                    if (child.type === "Element" && child.TrailingSpace) {
+-                        const trailingSpace = createTrailingSpaceNode(child);
+-                        if (trailingSpace) {
+-                            children.push(trailingSpace);
+-                        }
+-                    }
+-                }
+-            }
+-            catch (error) {
+-                throw new TemplASTConversionError(`Failed to convert Templ AST node to ESLint AST${error instanceof Error ? `: ${error.message}` : ""}`, error instanceof TemplASTConversionError ? error.node : child);
+-            }
+-        }
++        convertChildren(node.Children, children, false);
+     }
+     // Calculate overall document range
+     const firstChild = children[0];
+@@ -53,6 +36,52 @@ export function convertToESLintAST(templAST) {
+         loc,
+     };
+ }
++function convertChildren(rawChildren, target, skipDoctype = false) {
++    if (!rawChildren) {
++        return;
++    }
++    for (const child of rawChildren) {
++        try {
++            // Unwrap templ control-flow and component-block containers so HTML/Tailwind rules see nested elements.
++            switch (child.type) {
++                case "IfExpression":
++                    convertChildren(child.Then, target, skipDoctype);
++                    if (child.ElseIfs) {
++                        for (const elseIf of child.ElseIfs) {
++                            convertChildren(elseIf.Then, target, skipDoctype);
++                        }
++                    }
++                    convertChildren(child.Else, target, skipDoctype);
++                    continue;
++                case "ForExpression":
++                case "TemplElementExpression":
++                    convertChildren(child.Children, target, skipDoctype);
++                    continue;
++                case "SwitchExpression":
++                    if (child.Cases) {
++                        for (const switchCase of child.Cases) {
++                            convertChildren(switchCase.Children, target, skipDoctype);
++                        }
++                    }
++                    continue;
++            }
++            const converted = convertChild(child);
++            if (converted && (!skipDoctype || converted.type !== NodeTypes.Doctype)) {
++                target.push(converted);
++                // Only Element nodes have TrailingSpace
++                if (child.type === "Element" && child.TrailingSpace) {
++                    const trailingSpace = createTrailingSpaceNode(child);
++                    if (trailingSpace) {
++                        target.push(trailingSpace);
++                    }
++                }
++            }
++        }
++        catch (error) {
++            throw new TemplASTConversionError(`Failed to convert Templ AST node to ESLint AST${error instanceof Error ? `: ${error.message}` : ""}`, error instanceof TemplASTConversionError ? error.node : child);
++        }
++    }
++}
+ function convertChild(child) {
+     try {
+         switch (child.type) {
+@@ -233,20 +262,7 @@ function convertElement(node) {
+     }
+     const children = [];
+     try {
+-        if (node.Children) {
+-            for (const child of node.Children) {
+-                const converted = convertChild(child);
+-                if (converted && converted.type !== NodeTypes.Doctype) {
+-                    children.push(converted);
+-                    if (child.type === "Element" && child.TrailingSpace) {
+-                        const trailingSpace = createTrailingSpaceNode(child);
+-                        if (trailingSpace) {
+-                            children.push(trailingSpace);
+-                        }
+-                    }
+-                }
+-            }
+-        }
++        convertChildren(node.Children, children, true);
+     }
+     catch (error) {
+         throw new TemplASTConversionError(`Failed to convert element children${error instanceof Error ? `: ${error.message}` : ""}`, error instanceof TemplASTConversionError ? error.node : node);

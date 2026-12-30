@@ -1,0 +1,149 @@
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  relative-path-mode: gomod
+
+output:
+  sort-order:
+    - linter
+    - severity
+    - file
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+    - gci
+    - golines
+  settings:
+    gofumpt:
+      module-path: [[.ModulePath]]
+      extra:
+        group-params: true
+        clothe-returns: true
+    goimports:
+      local-prefixes:
+        - [[.ModulePath]]
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix([[.ModulePath]])
+      custom-order: true
+    golines:
+      max-len: 100
+      tab-len: 4
+      shorten-comments: false
+      reformat-tags: true
+      chain-split-dots: true
+  exclusions:
+    generated: strict
+    paths:
+      - ^node_modules/
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - exhaustive
+    - gochecksumtype
+    - gocritic
+    - gosec
+    - intrange
+    - misspell
+    - modernize
+    - noctx
+    - nolintlint
+    - sloglint
+    - staticcheck
+    - unconvert
+    - usestdlibvars
+    - wsl_v5
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - ST1003
+      initialisms:
+        - ACL
+        - API
+        - ASCII
+        - CDN
+        - CPU
+        - CSP
+        - CSRF
+        - CSS
+        - DNS
+        - E164
+        - EOF
+        - HNSW
+        - HTML
+        - HTTP
+        - HTTPS
+        - ID
+        - IP
+        - ISO
+        - JSON
+        - MFA
+        - OIDC
+        - RLS
+        - S3
+        - SMTP
+        - SQL
+        - SSE
+        - TLS
+        - TOTP
+        - TTL
+        - UI
+        - URI
+        - URL
+        - UTF8
+        - UUID
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+      disabled-checks:
+        - commentedOutCode
+        - hugeParam
+        - ifElseChain
+        - importShadow
+        - rangeValCopy
+        - unnamedResult
+    govet:
+      enable:
+        - nilness
+    nolintlint:
+      allow-unused: false
+      require-explanation: true
+      require-specific: true
+    wsl_v5:
+      allow-first-in-block: true
+      allow-whole-block: true
+      branch-max-lines: 2
+      case-max-lines: 2
+      cuddle-max-statements: 2
+      default: default
+      disable:
+        - decl
+  exclusions:
+    generated: strict
+    paths:
+      - ^node_modules/
+    presets:
+      - comments
+      - std-error-handling
+      - common-false-positives
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+      - path: internal/config/config\.go
+        text: "G101:"
+        linters:
+          - gosec

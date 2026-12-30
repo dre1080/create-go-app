@@ -1,0 +1,201 @@
+package plugins
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/evanw/esbuild/pkg/api"
+)
+
+var staticDirs = []string{"images", "fonts", "videos", "downloads", "icons"}
+
+// SyncStatic mirrors assets/{images,fonts,videos,downloads,icons} into static/,
+// converting non-email photos to WebP when ffmpeg is available.
+func SyncStatic(
+	ctx context.Context,
+	rootDir string,
+	prod bool,
+	onSynced func(map[string]string),
+) api.Plugin {
+	return api.Plugin{
+		Name: "app-sync-static",
+		Setup: func(build api.PluginBuild) {
+			build.OnEnd(func(result *api.BuildResult) (api.OnEndResult, error) {
+				if len(result.Errors) > 0 {
+					return api.OnEndResult{}, nil
+				}
+
+				mediaManifest, err := SyncStaticAssets(ctx, rootDir, prod)
+				if err != nil {
+					return api.OnEndResult{Errors: []api.Message{{Text: err.Error()}}}, nil
+				}
+
+				if onSynced != nil {
+					onSynced(mediaManifest)
+				}
+
+				return api.OnEndResult{}, nil
+			})
+		},
+	}
+}
+
+// SyncStaticAssets copies and hashes static media files, preserving images/email/* as PNG/JPEG.
+func SyncStaticAssets(ctx context.Context, rootDir string, prod bool) (map[string]string, error) {
+	assetsRoot := filepath.Join(rootDir, "assets")
+	staticRoot := filepath.Join(rootDir, "static")
+	ffmpegPath, _ := exec.LookPath("ffmpeg")
+	manifest := make(map[string]string)
+
+	for _, dir := range staticDirs {
+		srcDir := filepath.Join(assetsRoot, dir)
+
+		destDir := filepath.Join(staticRoot, dir)
+		if err := os.RemoveAll(destDir); err != nil {
+			return nil, fmt.Errorf("clean %s: %w", destDir, err)
+		}
+
+		if _, err := os.Stat(srcDir); os.IsNotExist(err) {
+			continue
+		}
+
+		err := filepath.WalkDir(srcDir, func(srcPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+				return walkErr
+			}
+
+			rel, err := filepath.Rel(assetsRoot, srcPath)
+			if err != nil {
+				return err
+			}
+
+			relSlash := filepath.ToSlash(rel)
+
+			data, outRelSlash, err := prepareStaticAsset(ctx, srcPath, relSlash, ffmpegPath, prod)
+			if err != nil {
+				return err
+			}
+
+			finalRel := outRelSlash
+			if prod && !keepStablePath(outRelSlash) {
+				finalRel = appendContentHash(outRelSlash, data)
+			}
+
+			destPath := filepath.Join(staticRoot, filepath.FromSlash(finalRel))
+			if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
+				return err
+			}
+
+			if err := os.WriteFile(destPath, data, 0o600); err != nil {
+				return err
+			}
+
+			manifest["/static/"+outRelSlash] = "/static/" + finalRel
+			if relSlash != outRelSlash {
+				manifest["/static/"+relSlash] = "/static/" + finalRel
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return manifest, nil
+}
+
+func prepareStaticAsset(
+	ctx context.Context,
+	srcPath, relSlash, ffmpegPath string,
+	prod bool,
+) ([]byte, string, error) {
+	ext := strings.ToLower(filepath.Ext(relSlash))
+	isPhoto := ext == ".png" || ext == ".jpg" || ext == ".jpeg"
+	if ffmpegPath != "" && isPhoto && shouldConvertToWebP(relSlash) {
+		if tmpFile, err := os.CreateTemp("", "asset-webp-*.webp"); err == nil {
+			tmpWebP := tmpFile.Name()
+			_ = tmpFile.Close()
+
+			defer func() { _ = os.Remove(tmpWebP) }()
+
+			quality, compression := "75", "1"
+			if prod {
+				quality, compression = "88", "6"
+			}
+
+			cmd := exec.CommandContext(
+				ctx,
+				ffmpegPath,
+				"-y",
+				"-loglevel",
+				"error",
+				"-i",
+				srcPath,
+				"-c:v",
+				"libwebp",
+				"-quality",
+				quality,
+				"-compression_level",
+				compression,
+				tmpWebP,
+			)
+			if err := cmd.Run(); err == nil {
+				if webpBytes, readErr := os.ReadFile(
+					tmpWebP,
+				); readErr == nil &&
+					len(webpBytes) > 0 {
+					return webpBytes, strings.TrimSuffix(
+						relSlash,
+						filepath.Ext(relSlash),
+					) + ".webp", nil
+				}
+			}
+		}
+	}
+
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return raw, relSlash, nil
+}
+
+func shouldConvertToWebP(relSlash string) bool {
+	if strings.HasPrefix(relSlash, "images/email/") {
+		return false
+	}
+
+	base := strings.ToLower(filepath.Base(relSlash))
+
+	return !strings.Contains(base, "favicon") &&
+		!strings.Contains(base, "apple-touch-icon") &&
+		!strings.HasPrefix(base, "og_image")
+}
+
+func keepStablePath(relSlash string) bool {
+	if strings.HasPrefix(relSlash, "images/email/") {
+		return true
+	}
+
+	base := strings.ToLower(filepath.Base(relSlash))
+
+	return strings.HasPrefix(base, "favicon.") || base == "apple-touch-icon.png" ||
+		strings.HasPrefix(base, "og_image.")
+}
+
+func appendContentHash(relSlash string, data []byte) string {
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])[:10]
+	ext := filepath.Ext(relSlash)
+
+	return fmt.Sprintf("%s-%s%s", strings.TrimSuffix(relSlash, ext), hash, ext)
+}

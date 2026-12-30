@@ -1,0 +1,70 @@
+package assets
+
+import (
+	"io/fs"
+	"sync"
+)
+
+// DefaultManifestFile is used when no custom manifest filename is configured.
+const DefaultManifestFile = "manifest.json"
+
+var (
+	embedMu      sync.RWMutex
+	embeddedFS   fs.FS
+	manifestFile = DefaultManifestFile
+)
+
+// RegisterEmbeddedFS registers the root embedded static/ filesystem.
+func RegisterEmbeddedFS(root fs.FS) {
+	sub, err := fs.Sub(root, "static")
+	if err != nil {
+		sub = root
+	}
+
+	embedMu.Lock()
+	embeddedFS = sub
+	embedMu.Unlock()
+}
+
+// SetManifestFilename configures the manifest filename inside static/.
+func SetManifestFilename(name string) {
+	embedMu.Lock()
+	if name == "" {
+		manifestFile = DefaultManifestFile
+	} else {
+		manifestFile = name
+	}
+
+	embedMu.Unlock()
+}
+
+// ManifestFilename returns the active manifest filename inside static/.
+func ManifestFilename() string {
+	embedMu.RLock()
+	defer embedMu.RUnlock()
+
+	return manifestFile
+}
+
+// StaticFS returns the embedded filesystem rooted at static/.
+func StaticFS() fs.FS {
+	embedMu.RLock()
+	defer embedMu.RUnlock()
+
+	return embeddedFS
+}
+
+// AssetManifest returns the embedded JSON manifest emitted by assets build.
+func AssetManifest() []byte {
+	sfs := StaticFS()
+	if sfs == nil {
+		return []byte("{}")
+	}
+
+	data, err := fs.ReadFile(sfs, ManifestFilename())
+	if err != nil || len(data) == 0 {
+		return []byte("{}")
+	}
+
+	return data
+}

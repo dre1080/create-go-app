@@ -1,0 +1,156 @@
+package validator
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/biter777/countries"
+	"github.com/nyaruka/phonenumbers"
+)
+
+// Country represents an ISO 3166-1 alpha-2 country with flag emoji and ITU calling code.
+type Country struct {
+	ISO2     string
+	Name     string
+	Flag     string
+	DialCode string
+	Pinned   bool
+}
+
+var defaultPinnedISO2 = []string{"US", "GB", "CA", "DE", "KE", "NG", "ZA", "IN"}
+
+var (
+	countriesOnce      sync.Once
+	allCountriesCache  []Country
+	pinnedCache        []Country
+	restCountriesCache []Country
+	countryByISO2Map   map[string]Country
+	dialCodesByLen     []Country
+)
+
+func initCountries() {
+	countriesOnce.Do(func() {
+		pinnedSet := make(map[string]struct{}, len(defaultPinnedISO2))
+		for _, iso := range defaultPinnedISO2 {
+			pinnedSet[iso] = struct{}{}
+		}
+
+		countryByISO2Map = make(map[string]Country, countries.Total())
+		supported := phonenumbers.GetSupportedRegions()
+
+		build := func(cc countries.CountryCode, pinned bool) (Country, bool) {
+			iso := cc.Alpha2()
+			if len(iso) != 2 {
+				return Country{}, false
+			}
+
+			if _, ok := supported[iso]; !ok {
+				return Country{}, false
+			}
+
+			code := phonenumbers.GetCountryCodeForRegion(iso)
+			if code <= 0 {
+				return Country{}, false
+			}
+
+			return Country{
+				ISO2:     iso,
+				Name:     cc.String(),
+				Flag:     cc.Emoji(),
+				DialCode: fmt.Sprintf("+%d", code),
+				Pinned:   pinned,
+			}, true
+		}
+
+		for _, iso := range defaultPinnedISO2 {
+			if c, ok := build(countries.ByName(iso), true); ok {
+				pinnedCache = append(pinnedCache, c)
+				countryByISO2Map[iso] = c
+			}
+		}
+
+		for _, cc := range countries.All() {
+			iso := cc.Alpha2()
+			if _, isPinned := pinnedSet[iso]; isPinned {
+				continue
+			}
+
+			if c, ok := build(cc, false); ok {
+				restCountriesCache = append(restCountriesCache, c)
+				countryByISO2Map[iso] = c
+			}
+		}
+
+		sort.Slice(restCountriesCache, func(i, j int) bool {
+			return strings.ToLower(restCountriesCache[i].Name) <
+				strings.ToLower(restCountriesCache[j].Name)
+		})
+
+		allCountriesCache = make([]Country, 0, len(pinnedCache)+len(restCountriesCache))
+		allCountriesCache = append(allCountriesCache, pinnedCache...)
+		allCountriesCache = append(allCountriesCache, restCountriesCache...)
+
+		dialCodesByLen = slices.Clone(allCountriesCache)
+		primaryForShared := map[string]string{"+1": "US", "+44": "GB", "+7": "RU", "+61": "AU"}
+		sort.SliceStable(dialCodesByLen, func(i, j int) bool {
+			if len(dialCodesByLen[i].DialCode) != len(dialCodesByLen[j].DialCode) {
+				return len(dialCodesByLen[i].DialCode) > len(dialCodesByLen[j].DialCode)
+			}
+
+			if dialCodesByLen[i].DialCode == dialCodesByLen[j].DialCode {
+				if pref, ok := primaryForShared[dialCodesByLen[i].DialCode]; ok {
+					if dialCodesByLen[i].ISO2 == pref {
+						return true
+					}
+
+					if dialCodesByLen[j].ISO2 == pref {
+						return false
+					}
+				}
+			}
+
+			return dialCodesByLen[i].Name < dialCodesByLen[j].Name
+		})
+	})
+}
+
+// AllCountries returns all supported countries with pinned entries first.
+func AllCountries() []Country { initCountries(); return allCountriesCache }
+
+// PinnedCountries returns priority countries pinned at the top of selectors.
+func PinnedCountries() []Country { initCountries(); return pinnedCache }
+
+// RestCountries returns remaining countries sorted alphabetically.
+func RestCountries() []Country { initCountries(); return restCountriesCache }
+
+// CountryByISO2 looks up a country by ISO 3166-1 alpha-2 code, defaulting to US.
+func CountryByISO2(iso2 string) Country {
+	initCountries()
+
+	if c, ok := countryByISO2Map[strings.ToUpper(strings.TrimSpace(iso2))]; ok {
+		return c
+	}
+
+	return countryByISO2Map["US"]
+}
+
+// CountryByDialCode looks up the primary country for a dial code (e.g. "+1", "+254").
+func CountryByDialCode(dialCode string) Country {
+	initCountries()
+
+	trimmed := strings.TrimSpace(dialCode)
+	if trimmed != "" && !strings.HasPrefix(trimmed, "+") {
+		trimmed = "+" + trimmed
+	}
+
+	for _, c := range dialCodesByLen {
+		if c.DialCode == trimmed {
+			return c
+		}
+	}
+
+	return countryByISO2Map["US"]
+}

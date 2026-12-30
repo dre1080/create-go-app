@@ -1,0 +1,168 @@
+package components
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"strings"
+)
+
+type EmailInputProps struct {
+	ID          string
+	Name        string
+	Label       string
+	Value       string
+	Placeholder string
+	Error       string
+	Required    bool
+	Signal      string
+	ValidateURL string
+	FeedbackID  string
+}
+
+func emailSignalName(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "_email"
+	}
+
+	if !strings.HasPrefix(s, "_") {
+		return "_" + s
+	}
+
+	return s
+}
+
+func emailDataSignals(props EmailInputProps) string {
+	sig := emailSignalName(props.Signal)
+	raw, err := json.Marshal(map[string]any{
+		sig:                    props.Value,
+		sig + "Suggestion":     "",
+		sig + "SuggestionText": "",
+	})
+	if err != nil {
+		return "{}"
+	}
+
+	return string(raw)
+}
+
+func emailPostExpr(sig, validateURL, feedbackID string) string {
+	urlRaw, _ := json.Marshal(validateURL)
+	fidRaw, _ := json.Marshal(feedbackID)
+
+	return fmt.Sprintf("@post(%s, {payload: {email: $%s, emailFieldID: %s}})", string(urlRaw), sig, string(fidRaw))
+}
+
+func emailFieldName(n string) string {
+	if n == "" {
+		return "email"
+	}
+
+	return n
+}
+
+func emailFeedbackID(id string) string {
+	if id == "" {
+		return "email-feedback"
+	}
+
+	return id
+}
+
+func emailPlaceholder(p string) string {
+	if p == "" {
+		return "you@company.com"
+	}
+
+	return p
+}
+
+func emailMailcheckExpr(sig string) string {
+	return fmt.Sprintf(
+		"$%sSuggestion = window.appMailcheck ? window.appMailcheck(el.value) : ''; $%sSuggestion && ($%sSuggestionText = $%sSuggestion)",
+		sig, sig, sig, sig,
+	)
+}
+
+func emailInputHandler(sig, validateURL, feedbackID string) string {
+	mc := emailMailcheckExpr(sig)
+	if validateURL != "" {
+		return mc + "; " + emailPostExpr(sig, validateURL, feedbackID)
+	}
+
+	return mc
+}
+
+func emailAcceptHandler(sig, validateURL, feedbackID string) string {
+	accept := fmt.Sprintf("$%s = $%sSuggestion; $%sSuggestion = ''", sig, sig, sig)
+	if validateURL != "" {
+		return accept + "; " + emailPostExpr(sig, validateURL, feedbackID)
+	}
+
+	return accept
+}
+
+templ EmailInput(props EmailInputProps) {
+	<fieldset class="fieldset w-full space-y-1.5" data-signals={ emailDataSignals(props) }>
+		if props.Label != "" {
+			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
+				if props.ID != "" {
+					<label for={ props.ID }>{ props.Label }</label>
+				} else {
+					{ props.Label }
+				}
+				if props.Required {
+					<span class="ml-0.5 text-error">*</span>
+				}
+			</legend>
+		}
+		<input
+			if props.ID != "" {
+				id={ props.ID }
+			}
+			type="email"
+			name={ emailFieldName(props.Name) }
+			value={ props.Value }
+			placeholder={ emailPlaceholder(props.Placeholder) }
+			autocomplete="email"
+			inputmode="email"
+			required?={ props.Required }
+			data-bind={ emailSignalName(props.Signal) }
+			data-on:blur={ emailMailcheckExpr(emailSignalName(props.Signal)) }
+			data-on:input__debounce.350ms={ emailInputHandler(emailSignalName(props.Signal), props.ValidateURL, emailFeedbackID(props.FeedbackID)) }
+			class={ "input w-full bg-base-100 text-sm text-base-content placeholder:text-base-content/40 " + map[bool]string{true: "input-error border-error", false: ""}[props.Error != ""] }
+		/>
+		<div
+			data-class:is-open={ fmt.Sprintf("$%sSuggestion !== ''", emailSignalName(props.Signal)) }
+			data-attr:aria-hidden={ fmt.Sprintf("$%sSuggestion === '' ? 'true' : 'false'", emailSignalName(props.Signal)) }
+			class="feedback-collapse"
+			role="status"
+			aria-live="polite"
+		>
+			<div class="feedback-collapse-inner">
+				<div class="mt-1 flex items-center justify-between gap-2 rounded-xl border border-base-300 bg-base-100 p-3 text-xs text-base-content/85">
+					<span>
+						Did you mean{ " " }
+						<button
+							type="button"
+							class="link font-bold link-primary underline"
+							data-text={ fmt.Sprintf("$%sSuggestionText", emailSignalName(props.Signal)) }
+							data-on:click__prevent={ emailAcceptHandler(emailSignalName(props.Signal), props.ValidateURL, emailFeedbackID(props.FeedbackID)) }
+						></button>?
+					</span>
+					<button
+						type="button"
+						class="btn btn-ghost text-base-content/60 btn-xs hover:text-base-content"
+						aria-label="Dismiss email suggestion"
+						data-on:click__prevent={ fmt.Sprintf("$%sSuggestion = ''", emailSignalName(props.Signal)) }
+					>×</button>
+				</div>
+			</div>
+		</div>
+		if props.ValidateURL != "" {
+			@FieldValidationFeedback(emailFeedbackID(props.FeedbackID), props.Error, false)
+		} else {
+			@FieldError(props.Error)
+		}
+	</fieldset>
+}

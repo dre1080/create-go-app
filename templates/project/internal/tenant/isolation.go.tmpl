@@ -1,0 +1,118 @@
+package tenant
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"[[.ModulePath]]/internal/database"
+)
+
+var (
+	// ErrOrganisationScopeRequired indicates WithTenantTx was called without an organisation ID.
+	ErrOrganisationScopeRequired = errors.New("tenant: organisation scope is required")
+	// ErrAdminIDRequired indicates WithAdminBypassTx was called without an admin actor ID.
+	ErrAdminIDRequired = errors.New("tenant: admin user ID is required for RLS bypass")
+)
+
+// Scope proves a request has been bound to a single tenant organisation.
+type Scope struct {
+	OrganisationID string
+	UserID         string
+}
+
+// DB enforces PostgreSQL FORCE ROW LEVEL SECURITY boundaries over a pgxpool.Pool.
+type DB struct {
+	pool *pgxpool.Pool
+}
+
+// NewDB wraps pool with PostgreSQL tenant isolation helpers.
+func NewDB(pool *pgxpool.Pool) *DB {
+	return &DB{pool: pool}
+}
+
+// WithTenantTx executes fn inside a transaction dropped to [[.DBName]]_tenant_rls
+// with app.current_org_id bound in a single pipelined pgx.Batch round-trip.
+func (d *DB) WithTenantTx(
+	ctx context.Context,
+	scope Scope,
+	fn func(q *database.Queries, tx pgx.Tx) error,
+) error {
+	orgID := strings.TrimSpace(scope.OrganisationID)
+	if orgID == "" {
+		return ErrOrganisationScopeRequired
+	}
+
+	return database.WithTx(ctx, d.pool, func(q *database.Queries, tx pgx.Tx) error {
+		batch := &pgx.Batch{}
+		batch.Queue("SET LOCAL ROLE [[.DBName]]_tenant_rls")
+		batch.Queue("SELECT set_config('app.current_org_id', $1, true)", orgID)
+		batch.Queue("SELECT set_config('app.bypass_rls', 'off', true)")
+
+		br := tx.SendBatch(ctx, batch)
+		for i := range 3 {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return fmt.Errorf("configure tenant isolation step %d: %w", i+1, err)
+			}
+		}
+
+		if err := br.Close(); err != nil {
+			return fmt.Errorf("close tenant isolation batch: %w", err)
+		}
+
+		return fn(q, tx)
+	})
+}
+
+// WithAdminBypassTx executes fn with app.bypass_rls = 'on' for audited cross-tenant admin ops.
+func (d *DB) WithAdminBypassTx(
+	ctx context.Context,
+	adminUserID string,
+	fn func(q *database.Queries, tx pgx.Tx) error,
+) error {
+	if strings.TrimSpace(adminUserID) == "" {
+		return ErrAdminIDRequired
+	}
+
+	return database.WithTx(ctx, d.pool, func(q *database.Queries, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.bypass_rls', 'on', true)"); err != nil {
+			return fmt.Errorf("enable admin rls bypass: %w", err)
+		}
+
+		return fn(q, tx)
+	})
+}
+
+// VerifyTenantIsolation fails fast at boot if role bypass privileges are misconfigured.
+func (d *DB) VerifyTenantIsolation(ctx context.Context) error {
+	var loginBypass bool
+	if err := d.pool.QueryRow(ctx, `SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user`).
+		Scan(&loginBypass); err != nil {
+		return fmt.Errorf("inspect login role bypassrls: %w", err)
+	}
+
+	if !loginBypass {
+		return errors.New(
+			"tenant: login role lacks BYPASSRLS; admin bypass queries would fail closed",
+		)
+	}
+
+	var tenantNoBypass bool
+	if err := d.pool.QueryRow(ctx, `SELECT NOT rolbypassrls FROM pg_roles WHERE rolname = '[[.DBName]]_tenant_rls'`).
+		Scan(&tenantNoBypass); err != nil {
+		return fmt.Errorf("inspect [[.DBName]]_tenant_rls role: %w", err)
+	}
+
+	if !tenantNoBypass {
+		return errors.New(
+			"tenant: [[.DBName]]_tenant_rls missing or has BYPASSRLS; FORCE RLS ineffective",
+		)
+	}
+
+	return nil
+}

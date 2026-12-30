@@ -1,0 +1,30 @@
+root = "."
+tmp_dir = "tmp"
+
+[proxy]
+  enabled = true
+  proxy_port = 7331
+  app_port = [[.Port]]
+  app_start_timeout = 30000
+
+[build]
+  cmd = "go tool templ generate --lazy && go build -o ./tmp/main ./cmd/[[.AppSlug]]"
+  entrypoint = ["./tmp/main"]
+  delay = 300
+  kill_delay = "500ms"
+  exclude_dir = ["assets", "tmp", "vendor", "testcontainers", "node_modules", "static"]
+  include_ext = ["go", "templ"]
+  exclude_regex = ["_test\\.go$", ".*_templ\\.go$"]
+  stop_on_error = false
+
+[log]
+  time = false
+
+[color]
+  main = "magenta"
+  watcher = "cyan"
+  build = "yellow"
+  runner = "green"
+
+[misc]
+  clean_on_exit = true

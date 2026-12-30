@@ -1,0 +1,31 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	"[[.ModulePath]]/internal/server"
+)
+
+func newServeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "serve",
+		GroupID: groupServer,
+		Aliases: []string{"server"},
+		Short:   "Start the Echo v5 HTTP server and background workers",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runServe(cmd.Context())
+		},
+	}
+}
+
+func runServe(ctx context.Context) error {
+	if code := server.RunContext(ctx); code != 0 {
+		return fmt.Errorf("server exited with code %d", code)
+	}
+
+	return nil
+}

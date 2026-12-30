@@ -1,0 +1,121 @@
+package middleware
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/rbac"
+	"[[.ModulePath]]/internal/session"
+)
+
+const authenticatedUserKey = "[[.PkgName]].auth.user"
+
+// UserLoader fetches the persisted user row for a session identity.
+type UserLoader interface {
+	GetUserByID(ctx context.Context, id string) (database.Users, error)
+}
+
+// SessionUserLoader resolves the server-side session against PostgreSQL and verifies session_version.
+func SessionUserLoader(sessions *session.Manager, users UserLoader) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			if sessions == nil || users == nil {
+				return next(c)
+			}
+
+			identity, ok, err := sessions.Identity(c)
+			if err != nil {
+				slog.Warn("read session identity failed", "error", err)
+
+				_ = sessions.Destroy(c)
+
+				return next(c)
+			}
+
+			if !ok {
+				return next(c)
+			}
+
+			user, err := users.GetUserByID(c.Request().Context(), identity.UserID)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					_ = sessions.Destroy(c)
+					return next(c)
+				}
+
+				return echo.NewHTTPError(
+					http.StatusServiceUnavailable,
+					"Service temporarily unavailable.",
+				)
+			}
+
+			if user.SessionVersion != identity.SessionVersion || user.DeletedAt.Valid ||
+				[[if .WithAccountLifecycle]]user.DeactivatedAt.Valid || [[end]]user.Status != "active" {
+				_ = sessions.Destroy(c)
+				return next(c)
+			}
+
+			c.Set(authenticatedUserKey, user)
+
+			return next(c)
+		}
+	}
+}
+
+// GetUser returns the verified authenticated user from the request context.
+func GetUser(c *echo.Context) (database.Users, bool) {
+	u, ok := c.Get(authenticatedUserKey).(database.Users)
+	return u, ok && u.ID != ""
+}
+
+// RequirePolicy enforces a Casbin v3 RBAC policy (obj, act) on a route group.
+func RequirePolicy(obj rbac.Object, act rbac.Action) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			user, ok := GetUser(c)
+			if !ok {
+				target := "/login"
+				if nextPath := SafeReturnTo(c.Request().RequestURI); nextPath != "" {
+					target += "?return_to=" + url.QueryEscape(nextPath)
+				}
+
+				return c.Redirect(http.StatusSeeOther, target)
+			}
+
+			role, valid := rbac.ParseRole(user.Role)
+			if !valid || !role.Can(obj, act) {
+				return echo.ErrForbidden
+			}
+
+			return next(c)
+		}
+	}
+}
+
+// SafeReturnTo rejects open-redirect URLs and login loops.
+func SafeReturnTo(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
+		strings.ContainsAny(raw, "\r\n\\") {
+		return ""
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return ""
+	}
+
+	if parsed.Path == "/login" || parsed.Path == "/logout" {
+		return ""
+	}
+
+	return raw
+}

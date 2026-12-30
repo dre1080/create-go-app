@@ -1,0 +1,139 @@
+package plugins
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/evanw/esbuild/pkg/api"
+)
+
+type esbuildMetafile struct {
+	Outputs map[string]struct {
+		EntryPoint string `json:"entryPoint"`
+		Inputs     map[string]struct {
+			BytesInOutput int `json:"bytesInOutput"`
+		} `json:"inputs"`
+	} `json:"outputs"`
+}
+
+// Manifest parses esbuild's production metafile, merges media entries, and writes static/<manifestFile> atomically.
+func Manifest(
+	rootDir string,
+	prod bool,
+	manifestFile string,
+	extraAssets func() map[string]string,
+) api.Plugin {
+	return api.Plugin{
+		Name: "app-manifest",
+		Setup: func(build api.PluginBuild) {
+			build.OnEnd(func(result *api.BuildResult) (api.OnEndResult, error) {
+				if !prod || len(result.Errors) > 0 {
+					return api.OnEndResult{}, nil
+				}
+
+				manifest, err := ParseMetafile(rootDir, result.Metafile)
+				if err != nil {
+					return api.OnEndResult{Errors: []api.Message{{Text: err.Error()}}}, nil
+				}
+
+				if extraAssets != nil {
+					maps.Copy(manifest, extraAssets())
+				}
+
+				if manifestFile == "" {
+					manifestFile = "manifest.json"
+				}
+
+				dest := filepath.Join(rootDir, "static", manifestFile)
+				if err := writeManifestAtomic(dest, manifest); err != nil {
+					return api.OnEndResult{Errors: []api.Message{{Text: err.Error()}}}, nil
+				}
+
+				return api.OnEndResult{}, nil
+			})
+		},
+	}
+}
+
+// ParseMetafile maps logical asset URLs to fingerprinted output paths.
+func ParseMetafile(rootDir, metaJSON string) (map[string]string, error) {
+	var meta esbuildMetafile
+	if err := json.Unmarshal([]byte(metaJSON), &meta); err != nil {
+		return nil, fmt.Errorf("parse esbuild metafile: %w", err)
+	}
+
+	staticDir := filepath.Join(rootDir, "static")
+	manifest := make(map[string]string, len(meta.Outputs))
+
+	for outPath, info := range meta.Outputs {
+		if strings.HasSuffix(outPath, ".map") {
+			continue
+		}
+
+		absOut := outPath
+		if !filepath.IsAbs(absOut) {
+			absOut = filepath.Join(rootDir, outPath)
+		}
+
+		rel, err := filepath.Rel(staticDir, absOut)
+		if err != nil {
+			return nil, err
+		}
+
+		relSlash := filepath.ToSlash(rel)
+		webPath := "/static/" + relSlash
+
+		if info.EntryPoint != "" {
+			normEntry := filepath.ToSlash(info.EntryPoint)
+			switch {
+			case strings.HasSuffix(normEntry, "assets/js/app.js"):
+				manifest["/static/js/app.js"] = webPath
+			case strings.HasSuffix(normEntry, "assets/css/input.css"):
+				manifest["/static/css/output.css"] = webPath
+			default:
+				manifest["/static/"+filepath.ToSlash(filepath.Join(filepath.Dir(relSlash), filepath.Base(normEntry)))] = webPath
+			}
+
+			continue
+		}
+
+		if len(info.Inputs) == 1 {
+			for srcInput := range info.Inputs {
+				dir := filepath.Dir(relSlash)
+				base := filepath.Base(srcInput)
+				logical := "/static/" + filepath.ToSlash(filepath.Join(dir, base))
+				manifest[logical] = webPath
+			}
+		}
+	}
+
+	if manifest["/static/js/app.js"] == "" || manifest["/static/css/output.css"] == "" {
+		return nil, fmt.Errorf("incomplete esbuild manifest: %v", manifest)
+	}
+
+	return manifest, nil
+}
+
+func writeManifestAtomic(dest string, manifest map[string]string) error {
+	payload, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+
+	payload = append(payload, '\n')
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+
+	return nil
+}

@@ -1,0 +1,57 @@
+package middleware
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/ids"
+)
+
+// RateLimit enforces a PostgreSQL UNLOGGED fixed-window rate limit per client IP.
+func RateLimit(pool *pgxpool.Pool, limit int32, window time.Duration) echo.MiddlewareFunc {
+	if pool == nil || limit <= 0 || window <= 0 {
+		return func(next echo.HandlerFunc) echo.HandlerFunc { return next }
+	}
+
+	queries := database.New(pool)
+
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			now := time.Now().UTC()
+			windowStart := now.Truncate(window).Unix()
+			expiresAt := time.Unix(windowStart, 0).Add(window + window)
+
+			rlmID, err := ids.NewRateLimit()
+			if err != nil {
+				return next(c)
+			}
+
+			ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
+			defer cancel()
+
+			count, err := queries.IncrementRateLimitCounter(
+				ctx,
+				database.IncrementRateLimitCounterParams{
+					ID:          rlmID,
+					Identifier:  c.RealIP(),
+					WindowStart: windowStart,
+					ExpiresAt:   pgtype.Timestamptz{Time: expiresAt, Valid: true},
+				},
+			)
+			if err == nil && count > limit {
+				return echo.NewHTTPError(
+					http.StatusTooManyRequests,
+					"Too many requests. Please slow down.",
+				)
+			}
+
+			return next(c)
+		}
+	}
+}

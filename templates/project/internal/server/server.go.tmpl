@@ -1,0 +1,169 @@
+package server
+
+import (
+[[- if or .WithEmail .WithS3]]
+	"context"
+[[- end]]
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+[[if .WithSentry]]	sentryecho "github.com/getsentry/sentry-go/echo"
+[[end]]	"github.com/labstack/echo/v5"
+	echomw "github.com/labstack/echo/v5/middleware"
+
+	"[[.ModulePath]]/internal/config"
+	"[[.ModulePath]]/internal/datastar"
+	"[[.ModulePath]]/internal/handlers"
+	"[[.ModulePath]]/internal/middleware"
+[[- if or .WithEmail .WithS3]]
+	"[[.ModulePath]]/ui/layouts"
+[[- end]]
+)
+
+func isPrecompressedBinary(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".webp", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff2", ".woff",
+		".mp4", ".webm", ".pdf", ".zip", ".gz", ".br":
+		return true
+	default:
+		return false
+	}
+}
+
+// New assembles the Echo v5 HTTP application without opening DB pools or listening.
+func New(cfg config.Config, h *handlers.Handlers) *echo.Echo {
+	app := echo.New()
+	app.Logger = slog.Default()
+	app.HTTPErrorHandler = middleware.NewErrorHandler(cfg)
+
+	app.IPExtractor = echo.ExtractIPFromXFFHeader(
+		echo.TrustLoopback(true),
+		echo.TrustPrivateNet(true),
+	)
+
+	app.Pre(echomw.RemoveTrailingSlashWithConfig(echomw.RemoveTrailingSlashConfig{
+		Skipper: func(c *echo.Context) bool {
+			p := c.Request().URL.Path
+
+			return p == "/static" || strings.HasPrefix(p, "/static/") ||
+				p == "/admin/system/jobs" || strings.HasPrefix(p, "/admin/system/jobs/")
+		},
+	}))
+
+	app.Use(echomw.RequestID())
+	app.Use(echomw.RequestLoggerWithConfig(echomw.RequestLoggerConfig{
+		Skipper: func(c *echo.Context) bool {
+			p := c.Request().URL.Path
+			return p == "/up" || p == "/healthz" || strings.HasPrefix(p, "/static/")
+		},
+		LogMethod:    true,
+		LogURIPath:   true,
+		LogStatus:    true,
+		LogLatency:   true,
+		LogRequestID: true,
+		LogRemoteIP:  true,
+		HandleError:  false,
+		LogValuesFunc: func(c *echo.Context, v echomw.RequestLoggerValues) error {
+			c.Logger().Info("http_request",
+				"method", v.Method,
+				"path", v.URIPath,
+				"status", v.Status,
+				"latency_ms", v.Latency.Milliseconds(),
+				"request_id", v.RequestID,
+				"remote_ip", v.RemoteIP,
+			)
+
+			return nil
+		},
+	}))
+
+	hstsMaxAge := 0
+	if cfg.IsProductionLike() {
+		hstsMaxAge = 31536000
+	}
+
+	app.Use(echomw.SecureWithConfig(echomw.SecureConfig{
+		XSSProtection:      "0",
+		ContentTypeNosniff: "nosniff",
+		XFrameOptions:      "SAMEORIGIN",
+		HSTSMaxAge:         hstsMaxAge,
+		ReferrerPolicy:     "strict-origin-when-cross-origin",
+	}))
+
+	app.Use(echomw.GzipWithConfig(echomw.GzipConfig{
+		Level:     5,
+		MinLength: 1024,
+		Skipper: func(c *echo.Context) bool {
+			return isPrecompressedBinary(c.Request().URL.Path) || datastar.IsRequest(c)
+		},
+	}))
+
+	app.Use(echomw.BodyLimit(cfg.MaxUploadBytes))
+	app.Use(middleware.SlogRecovery())
+
+	registerStatic(app, cfg)
+
+	if h != nil {
+		h.RegisterHealthRoutes(app)
+	}
+
+	dynamic := app.Group("")
+[[if .WithSentry]]	if cfg.SentryDSN != "" {
+		dynamic.Use(sentryecho.New(sentryecho.Options{Repanic: true}))
+	}
+
+[[end]]	dynamic.Use(middleware.CSPNonceWithCDN(cfg.IsDevelopment(), cfg.AssetsCDNURL))
+	dynamic.Use(middleware.AssetResolver(cfg))
+
+[[if or .WithEmail .WithS3]]	if cfg.IsDevelopment() {
+		devTools := layouts.DevTools{
+[[if .WithEmail]]			MailpitURL: cfg.Email.MailpitWebURL,
+[[end]][[if .WithS3]]			MinioURL:[[if .WithEmail]]   [[else]] [[end]]cfg.Storage.MinioConsoleURL,
+[[end]]		}
+		dynamic.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c *echo.Context) error {
+				ctx := context.WithValue(
+					c.Request().Context(),
+					layouts.DevToolsContextKey,
+					devTools,
+				)
+				c.SetRequest(c.Request().WithContext(ctx))
+
+				return next(c)
+			}
+		})
+	}
+
+[[end]]	dynamic.Use(middleware.CSRF())
+
+	if h != nil && h.Pool() != nil && cfg.Env != "test" {
+		dynamic.Use(middleware.RateLimit(h.Pool(), 60, time.Minute))
+	}
+
+[[if .WithAuth]]	if h != nil && h.Sessions() != nil {
+		dynamic.Use(h.Sessions().Middleware())
+
+		if h.Pool() != nil {
+			dynamic.Use(middleware.SessionUserLoader(h.Sessions(), h.Users()))
+		}
+	}
+
+[[end]]	dynamic.Use(datastar.Adapt)
+
+	if h != nil {
+		h.RegisterRoutes(dynamic)
+	}
+
+	app.GET("/favicon.ico", func(c *echo.Context) error {
+		return c.Redirect(http.StatusMovedPermanently, "/static/images/favicon.ico")
+	})
+
+	app.RouteNotFound("/*", func(_ *echo.Context) error {
+		return echo.ErrNotFound
+	})
+
+	return app
+}

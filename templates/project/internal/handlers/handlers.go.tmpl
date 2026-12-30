@@ -1,0 +1,62 @@
+package handlers
+
+import (
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v5"
+
+[[if .WithAuth]]	"[[.ModulePath]]/internal/database"
+[[end]][[if .WithAccountLifecycle]]	accounth "[[.ModulePath]]/internal/handlers/account"
+[[end]][[if .WithAdmin]]	"[[.ModulePath]]/internal/handlers/admin"
+[[end]][[if .WithAuth]]	authh "[[.ModulePath]]/internal/handlers/auth"
+[[end]][[if .WithAdmin]]	"[[.ModulePath]]/internal/handlers/dashboard"
+[[end]]	"[[.ModulePath]]/internal/handlers/home"
+	"[[.ModulePath]]/internal/handlers/validate"
+	"[[.ModulePath]]/internal/handlers/web"
+[[if .WithAuth]]	"[[.ModulePath]]/internal/session"
+[[end]])
+
+// Handlers aggregates every vertical slice HTTP handler and exposes health & route registration.
+type Handlers struct {
+	deps *web.Deps
+	home *home.Handler
+}
+
+// New constructs the root Handlers registry.
+func New(deps *web.Deps) *Handlers {
+	return &Handlers{
+		deps: deps,
+		home: home.New(deps),
+	}
+}
+
+// Pool exposes the shared PostgreSQL pool for global middleware.
+func (h *Handlers) Pool() *pgxpool.Pool { return h.deps.Pool }
+[[- if .WithAuth]]
+
+// Sessions exposes the durable PostgreSQL session manager.
+func (h *Handlers) Sessions() *session.Manager { return h.deps.Sessions }
+
+// Users returns the sqlc Queries handle implementing middleware.UserLoader.
+func (h *Handlers) Users() *database.Queries { return h.deps.Users }
+[[- end]]
+
+// RegisterHealthRoutes mounts bare health and readiness endpoints.
+func (h *Handlers) RegisterHealthRoutes(app *echo.Echo) {
+	h.home.RegisterHealthRoutes(app)
+}
+
+// RegisterRoutes delegates route registration to every enabled vertical slice.
+func (h *Handlers) RegisterRoutes(g *echo.Group) {
+	h.home.RegisterRoutes(g)
+	validate.New().RegisterRoutes(g)
+[[- if .WithAuth]]
+	authh.New(h.deps).RegisterRoutes(g)
+[[- end]]
+[[- if .WithAccountLifecycle]]
+	accounth.New(h.deps).RegisterRoutes(g)
+[[- end]]
+[[- if .WithAdmin]]
+	dashboard.New(h.deps).RegisterRoutes(g)
+	admin.New(h.deps).RegisterRoutes(g)
+[[- end]]
+}

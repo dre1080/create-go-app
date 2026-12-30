@@ -1,0 +1,85 @@
+package middleware
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"strings"
+
+	"github.com/a-h/templ"
+	"github.com/labstack/echo/v5"
+)
+
+const cspNonceBytes = 16
+
+// CSPNonceWithCDN attaches a per-request CSP header and stores the nonce on ctx for Templ.
+func CSPNonceWithCDN(isDev bool, cdnOrigin string) echo.MiddlewareFunc {
+	cdn := strings.TrimRight(strings.TrimSpace(cdnOrigin), "/")
+
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			nonce := ""
+			if !isDev {
+				buf := make([]byte, cspNonceBytes)
+				if _, err := rand.Read(buf); err != nil {
+					return fmt.Errorf("generate csp nonce: %w", err)
+				}
+
+				nonce = base64.StdEncoding.EncodeToString(buf)
+			}
+
+			c.Response().Header().Set("Content-Security-Policy", buildCSP(nonce, isDev, cdn))
+
+			if nonce != "" {
+				c.SetRequest(c.Request().WithContext(templ.WithNonce(c.Request().Context(), nonce)))
+			}
+
+			return next(c)
+		}
+	}
+}
+
+func buildCSP(nonce string, isDev bool, cdn string) string {
+	scriptSrc := "script-src 'self' 'nonce-" + nonce + "'"
+	connectSrc := "connect-src 'self'"
+	imgSrc := "img-src 'self' data: blob: https:"
+	mediaSrc := "media-src 'self' https:"
+	styleSrc := "style-src 'self' 'unsafe-inline'"
+	fontSrc := "font-src 'self' data:"
+[[- if .WithTurnstile]]
+	scriptSrc += " https://challenges.cloudflare.com"
+	connectSrc += " https://challenges.cloudflare.com"
+[[- end]]
+
+	if isDev {
+		scriptSrc = "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+[[- if .WithTurnstile]]
+		scriptSrc += " https://challenges.cloudflare.com"
+[[- end]]
+		connectSrc += " http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
+		imgSrc += " http://localhost:* http://127.0.0.1:*"
+		mediaSrc += " http://localhost:* http://127.0.0.1:*"
+	}
+
+	if cdn != "" {
+		scriptSrc += " " + cdn
+		connectSrc += " " + cdn
+		styleSrc += " " + cdn
+		imgSrc += " " + cdn
+		mediaSrc += " " + cdn
+		fontSrc += " " + cdn
+	}
+
+	return strings.Join([]string{
+		"default-src 'self'",
+		scriptSrc,
+		styleSrc,
+		imgSrc,
+		mediaSrc,
+		fontSrc,
+		connectSrc,
+		"object-src 'none'",
+		"base-uri 'self'",
+		"form-action 'self'",
+	}, "; ")
+}

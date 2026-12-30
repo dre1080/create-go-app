@@ -1,0 +1,32 @@
+-- name: UpsertVectorEmbedding :one
+INSERT INTO vector_embeddings (
+    id, entity_table, entity_id, column_name, content_hash, metadata, embedding
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (entity_table, entity_id, column_name)
+DO UPDATE SET
+    content_hash = EXCLUDED.content_hash,
+    metadata     = EXCLUDED.metadata,
+    embedding    = EXCLUDED.embedding,
+    updated_at   = NOW()
+RETURNING id, entity_table, entity_id, column_name, content_hash, metadata, updated_at;
+
+-- name: DeleteEntityEmbeddings :exec
+DELETE FROM vector_embeddings
+WHERE entity_table = $1 AND entity_id = $2;
+
+-- name: SearchVectorEmbeddings :many
+SELECT
+    id,
+    entity_table,
+    entity_id,
+    column_name,
+    metadata,
+    (1 - (embedding <=> sqlc.arg(query_vector)::vector))::double precision AS similarity
+FROM vector_embeddings
+WHERE (cardinality(sqlc.arg(entity_tables)::text[]) = 0 OR entity_table = ANY(sqlc.arg(entity_tables)::text[]))
+  AND (cardinality(sqlc.arg(column_names)::text[]) = 0 OR column_name = ANY(sqlc.arg(column_names)::text[]))
+  AND (sqlc.arg(metadata_filter)::jsonb = '{}'::jsonb OR metadata @> sqlc.arg(metadata_filter)::jsonb)
+  AND (1 - (embedding <=> sqlc.arg(query_vector)::vector)) >= sqlc.arg(min_similarity)::double precision
+ORDER BY embedding <=> sqlc.arg(query_vector)::vector
+LIMIT sqlc.arg(result_limit)::integer;

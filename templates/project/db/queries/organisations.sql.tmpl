@@ -1,0 +1,10 @@
+-- name: CreateOrganisation :one
+INSERT INTO organisations (id, name, slug, status)
+VALUES ($1, $2, $3, 'active')
+RETURNING *;
+
+-- name: GetOrganisationByID :one
+SELECT * FROM organisations WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: GetOrganisationBySlug :one
+SELECT * FROM organisations WHERE slug = $1 AND deleted_at IS NULL;

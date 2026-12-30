@@ -1,0 +1,68 @@
+package web
+
+import (
+[[- if .WithJobs]]
+	"github.com/jackc/pgx/v5"
+[[- end]]
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v5"
+[[- if .WithJobs]]
+	"github.com/riverqueue/river"
+[[- end]]
+
+	"[[.ModulePath]]/internal/config"
+[[- if .WithAuth]]
+	"[[.ModulePath]]/internal/database"
+[[- end]]
+[[- if .WithEmail]]
+	"[[.ModulePath]]/internal/mailer"
+[[- end]]
+[[- if .WithAuth]]
+	"[[.ModulePath]]/internal/session"
+[[- end]]
+[[- if .WithS3]]
+	"[[.ModulePath]]/internal/storage"
+[[- end]]
+[[- if .WithTenantRLS]]
+	"[[.ModulePath]]/internal/tenant"
+[[- end]]
+[[- if .WithVector]]
+	"[[.ModulePath]]/internal/vector"
+[[- end]]
+)
+
+// Registrar is implemented by every vertical handler slice to mount its routes.
+type Registrar interface {
+	RegisterRoutes(g *echo.Group)
+}
+
+// Deps carries shared application dependencies injected into handler slices.
+type Deps struct {
+	Config config.Config
+	Pool   *pgxpool.Pool
+[[- if .WithTenantRLS]]
+
+	TenantDB *tenant.DB
+[[- end]]
+[[- if .WithVector]]
+
+	Vectors *vector.Store
+[[- end]]
+[[- if .WithAuth]]
+
+	Users    *database.Queries
+	Sessions *session.Manager
+[[- end]]
+[[- if .WithEmail]]
+
+	Mailer *mailer.Client
+[[- end]]
+[[- if .WithS3]]
+
+	Storage *storage.Client
+[[- end]]
+[[- if .WithJobs]]
+
+	Jobs *river.Client[pgx.Tx]
+[[- end]]
+}

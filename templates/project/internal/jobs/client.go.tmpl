@@ -1,0 +1,213 @@
+package jobs
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+[[if .WithSentry]]	"github.com/getsentry/sentry-go"
+[[end]]	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/robfig/cron/v3"
+	"riverqueue.com/riverui"
+[[- if .WithEmail]]
+
+	"[[.ModulePath]]/internal/mailer"
+[[- end]]
+[[- if and .WithAccountLifecycle .WithS3]]
+	"[[.ModulePath]]/internal/storage"
+[[- end]]
+)
+
+const (
+	QueueCritical    = "critical"
+	QueueDefault     = "default"
+	QueueMaintenance = "maintenance"
+)
+
+// Enqueuer inserts durable River jobs standalone or inside an existing pgx transaction.
+type Enqueuer interface {
+	Insert(
+		ctx context.Context,
+		args river.JobArgs,
+		opts *river.InsertOpts,
+	) (*rivertype.JobInsertResult, error)
+	InsertTx(
+		ctx context.Context,
+		tx pgx.Tx,
+		args river.JobArgs,
+		opts *river.InsertOpts,
+	) (*rivertype.JobInsertResult, error)
+}
+
+type errorHandler struct {
+	logger *slog.Logger
+}
+
+func (h *errorHandler) HandleError(
+	ctx context.Context,
+	job *rivertype.JobRow,
+	err error,
+) *river.ErrorHandlerResult {
+	h.logger.ErrorContext(
+		ctx,
+		"river job failed",
+		"job_id", job.ID,
+		"kind", job.Kind,
+		"attempt", job.Attempt,
+		"error", err,
+	)
+[[- if .WithSentry]]
+	sentry.CaptureException(fmt.Errorf("river job %s (id=%d): %w", job.Kind, job.ID, err))
+[[- end]]
+
+	return nil
+}
+
+func (h *errorHandler) HandlePanic(
+	ctx context.Context,
+	job *rivertype.JobRow,
+	panicVal any,
+	trace string,
+) *river.ErrorHandlerResult {
+	h.logger.ErrorContext(
+		ctx,
+		"river job panicked",
+		"job_id", job.ID,
+		"kind", job.Kind,
+		"panic", panicVal,
+		"stack", trace,
+	)
+[[- if .WithSentry]]
+	sentry.CaptureException(
+		fmt.Errorf("river job %s (id=%d) panic: %v", job.Kind, job.ID, panicVal),
+	)
+[[- end]]
+
+	return nil
+}
+
+// NewWorkerClient constructs the River client with queues, workers, and hourly maintenance sweeps.
+func NewWorkerClient(
+	pool *pgxpool.Pool,
+[[- if .WithEmail]]
+	mail *mailer.Client,
+[[- end]]
+[[- if .WithAccountLifecycle]]
+[[- if .WithS3]]
+	st *storage.Client,
+[[- end]]
+	baseURL string,
+	gracePeriod time.Duration,
+[[- end]]
+	logger *slog.Logger,
+) (*river.Client[pgx.Tx], error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	workers := river.NewWorkers()
+	if err := river.AddWorkerSafely(workers, NewAuthTableSweepWorker(pool)); err != nil {
+		return nil, err
+	}
+[[- if .WithEmail]]
+
+	if mail != nil {
+		if err := river.AddWorkerSafely(workers, NewEmailWorker(mail)); err != nil {
+			return nil, err
+		}
+	}
+[[- end]]
+[[- if .WithAccountLifecycle]]
+
+	var archivalWorker *AccountArchivalWorker
+
+	if mail != nil {
+		if err := river.AddWorkerSafely(
+			workers,
+			NewDeactivationReminderWorker(pool, mail, baseURL, gracePeriod),
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	archivalWorker = NewAccountArchivalWorker(pool, mail, [[if .WithS3]]st, [[end]]baseURL)
+	if err := river.AddWorkerSafely(workers, archivalWorker); err != nil {
+		return nil, err
+	}
+[[- end]]
+
+	hourly, err := cron.ParseStandard("0 * * * *")
+	if err != nil {
+		return nil, err
+	}
+
+	periodicJobs := []*river.PeriodicJob{
+		river.NewPeriodicJob(
+			hourly,
+			func() (river.JobArgs, *river.InsertOpts) { return AuthTableSweepArgs{}, nil },
+			&river.PeriodicJobOpts{ID: "auth_table_hourly_sweep"},
+		),
+	}
+[[- if .WithAccountLifecycle]]
+
+	sixHourly, err := cron.ParseStandard("0 */6 * * *")
+	if err != nil {
+		return nil, err
+	}
+
+	periodicJobs = append(
+		periodicJobs,
+		river.NewPeriodicJob(
+			sixHourly,
+			func() (river.JobArgs, *river.InsertOpts) { return AccountArchivalArgs{}, nil },
+			&river.PeriodicJobOpts{ID: "account_archival_6h_sweep"},
+		),
+	)
+[[- end]]
+
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+		Queues: map[string]river.QueueConfig{
+			QueueCritical:    {MaxWorkers: 5},
+			QueueDefault:     {MaxWorkers: 5},
+			QueueMaintenance: {MaxWorkers: 1},
+		},
+		Workers:              workers,
+		PeriodicJobs:         periodicJobs,
+		Logger:               logger,
+		ErrorHandler:         &errorHandler{logger: logger},
+		JobTimeout:           30 * time.Second,
+		SoftStopTimeout:      10 * time.Second,
+		RescueStuckJobsAfter: 10 * time.Minute,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create river client: %w", err)
+	}
+[[- if .WithAccountLifecycle]]
+
+	archivalWorker.WithClient(client)
+[[- end]]
+
+	return client, nil
+}
+
+// NewUIHandler returns the mountable RiverUI handler for /admin/system/jobs.
+func NewUIHandler(
+	client *river.Client[pgx.Tx],
+	prefix string,
+	logger *slog.Logger,
+) (*riverui.Handler, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	return riverui.NewHandler(&riverui.HandlerOpts{
+		Endpoints: riverui.NewEndpoints(client, nil),
+		Logger:    logger,
+		Prefix:    prefix,
+	})
+}

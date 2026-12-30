@@ -1,0 +1,213 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/labstack/echo/v5"
+	"github.com/lmittmann/tint"
+
+[[if .WithAuth]]	"[[.ModulePath]]/internal/auth"
+[[end]]	"[[.ModulePath]]/internal/config"
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/devcontainers"
+	"[[.ModulePath]]/internal/flash"
+	"[[.ModulePath]]/internal/handlers"
+	"[[.ModulePath]]/internal/handlers/web"
+[[if .WithJobs]]	"[[.ModulePath]]/internal/jobs"
+[[end]][[if .WithEmail]]	"[[.ModulePath]]/internal/mailer"
+[[end]][[if .WithSentry]]	"[[.ModulePath]]/internal/sentry"
+[[end]][[if .WithAuth]]	"[[.ModulePath]]/internal/session"
+[[end]][[if .WithS3]]	"[[.ModulePath]]/internal/storage"
+[[end]][[if .WithTenantRLS]]	"[[.ModulePath]]/internal/tenant"
+[[end]][[if .WithVector]]	"[[.ModulePath]]/internal/vector"
+[[end]])
+
+// RunContext boots dependencies, runs the Echo v5 server, and performs ordered graceful shutdown.
+func RunContext(ctx context.Context) int {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "config error:", err)
+		return 1
+	}
+
+	configureLogger(cfg)
+	flash.SetSecure(cfg.IsProductionLike())
+[[- if .WithSentry]]
+
+	flushSentry, err := sentry.Init(cfg)
+	if err != nil {
+		slog.Error("init sentry", "error", err)
+		return 1
+	}
+	defer flushSentry()
+[[- end]]
+
+	if cfg.IsDevelopment() && !cfg.SkipContainers {
+		devSvc, devErr := devcontainers.Start(ctx)
+		if devErr != nil {
+			slog.Error("boot dev testcontainers", "error", devErr)
+			return 1
+		}
+
+		cfg.DatabaseURL = devSvc.DatabaseURL
+[[- if .WithEmail]]
+		if devSvc.SMTPHost != "" {
+			cfg.Email.SMTPHost = devSvc.SMTPHost
+			cfg.Email.SMTPPort = devSvc.SMTPPort
+			cfg.Email.MailpitWebURL = devSvc.MailpitWebURL
+		}
+[[- end]]
+[[- if .WithS3]]
+
+		if devSvc.MinioEndpoint != "" {
+			cfg.Storage.Endpoint = devSvc.MinioEndpoint
+			cfg.Storage.MinioConsoleURL = devSvc.MinioConsoleURL
+			cfg.Storage.AccessKeyID = devSvc.MinioAccessKey
+			cfg.Storage.SecretAccess = devSvc.MinioSecretKey
+			cfg.Storage.Bucket = devSvc.MinioBucket
+			cfg.Storage.ForcePathStyle = true
+		}
+[[- end]]
+	}
+
+	pool, err := database.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		slog.Error("connect database", "error", err)
+		return 1
+	}
+	defer pool.Close()
+
+	deps := &web.Deps{
+		Config: cfg,
+		Pool:   pool,
+	}
+[[- if .WithTenantRLS]]
+	deps.TenantDB = tenant.NewDB(pool)
+	if err := deps.TenantDB.VerifyTenantIsolation(ctx); err != nil {
+		slog.Error("verify tenant RLS isolation", "error", err)
+		return 1
+	}
+[[- end]]
+[[- if .WithVector]]
+
+	deps.Vectors = vector.NewStore(pool, nil)
+[[- end]]
+[[- if .WithAuth]]
+	deps.Users = database.New(pool)
+
+	if cfg.SuperAdmin.Email != "" && cfg.SuperAdmin.Password != "" {
+		created, seedErr := auth.EnsureSuperAdmin(
+			ctx,
+			pool,
+			cfg.SuperAdmin.Email,
+			cfg.SuperAdmin.Name,
+			cfg.SuperAdmin.Password,
+		)
+		if seedErr != nil {
+			slog.Error("seed default super admin", "error", seedErr)
+			return 1
+		}
+
+		if created {
+			slog.Info("default super admin created", "email", cfg.SuperAdmin.Email)
+		}
+	}
+
+	sessMgr, err := session.New(cfg, pool)
+	if err != nil {
+		slog.Error("init session manager", "error", err)
+		return 1
+	}
+
+	deps.Sessions = sessMgr
+[[- end]]
+[[- if .WithEmail]]
+
+	mailClient := mailer.New(cfg)
+	deps.Mailer = mailClient
+[[- end]]
+[[- if .WithS3]]
+
+	if cfg.Storage.Endpoint != "" {
+		st, err := storage.New(ctx, cfg)
+		if err != nil {
+			slog.Error("init object storage", "error", err)
+			return 1
+		}
+
+		deps.Storage = st
+	}
+[[- end]]
+[[- if .WithJobs]]
+
+	riverClient, err := jobs.NewWorkerClient(
+		pool,
+[[- if .WithEmail]]
+		mailClient,
+[[- end]]
+[[- if .WithAccountLifecycle]]
+[[- if .WithS3]]
+		deps.Storage,
+[[- end]]
+		cfg.BaseURL,
+		cfg.AccountGracePeriod,
+[[- end]]
+		slog.Default(),
+	)
+	if err != nil {
+		slog.Error("init river worker client", "error", err)
+		return 1
+	}
+
+	if err := riverClient.Start(ctx); err != nil {
+		slog.Error("start river workers", "error", err)
+		return 1
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		if stopErr := riverClient.Stop(stopCtx); stopErr != nil {
+			slog.Warn("stop river workers", "error", stopErr)
+		}
+	}()
+
+	deps.Jobs = riverClient
+[[- end]]
+
+	h := handlers.New(deps)
+	app := New(cfg, h)
+
+	startCfg := echo.StartConfig{
+		Address:         fmt.Sprintf(":%d", cfg.Port),
+		GracefulTimeout: 10 * time.Second,
+	}
+
+	slog.Info("listening", "addr", startCfg.Address, "env", cfg.Env)
+
+	if err := startCfg.Start(ctx, app); err != nil {
+		slog.Error("http server stopped with error", "error", err)
+		return 1
+	}
+
+	return 0
+}
+
+func configureLogger(cfg config.Config) {
+	if cfg.IsProductionLike() {
+		handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+		slog.SetDefault(slog.New(handler))
+
+		return
+	}
+
+	handler := tint.NewTextHandler(os.Stdout, &tint.Options{
+		Level:   slog.LevelDebug,
+		NoColor: cfg.NoColor,
+	})
+	slog.SetDefault(slog.New(handler))
+}

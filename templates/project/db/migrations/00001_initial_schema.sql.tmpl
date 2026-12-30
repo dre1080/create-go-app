@@ -1,0 +1,227 @@
+-- +goose Up
+-- +goose StatementBegin
+[[- if .WithVector]]
+
+CREATE EXTENSION IF NOT EXISTS vector;
+[[- end]]
+
+CREATE UNLOGGED TABLE rate_limit_counters (
+    id TEXT PRIMARY KEY,
+    identifier TEXT NOT NULL,
+    window_start BIGINT NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    expires_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (identifier, window_start)
+);
+
+CREATE INDEX idx_rate_limit_counters_expires_at ON rate_limit_counters (expires_at);
+[[- if .WithTenantRLS]]
+
+CREATE TABLE organisations (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX uq_organisations_slug_active
+    ON organisations (lower(slug))
+    WHERE deleted_at IS NULL;
+[[- end]]
+[[- if .WithAuth]]
+
+CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    full_name TEXT NOT NULL DEFAULT '',
+    phone_e164 TEXT NOT NULL DEFAULT '',
+    country_iso2 TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'user',
+    status TEXT NOT NULL DEFAULT 'active',
+[[- if .WithTenantRLS]]
+    organisation_id TEXT REFERENCES organisations (id),
+[[- end]]
+[[- if .WithMFA]]
+    totp_secret TEXT NOT NULL DEFAULT '',
+    totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+[[- end]]
+    session_version BIGINT NOT NULL DEFAULT 1,
+    email_verified_at TIMESTAMPTZ,
+[[- if .WithAccountLifecycle]]
+    deactivated_at TIMESTAMPTZ,
+    deactivation_purge_at TIMESTAMPTZ,
+[[- end]]
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX uq_users_email_active
+    ON users (lower(email))
+    WHERE deleted_at IS NULL;
+[[- if .WithAccountLifecycle]]
+
+CREATE INDEX idx_users_deactivation_purge
+    ON users (deactivation_purge_at)
+    WHERE deactivated_at IS NOT NULL AND deleted_at IS NULL;
+
+CREATE INDEX idx_users_active_role
+    ON users (role, created_at DESC)
+    WHERE deleted_at IS NULL AND deactivated_at IS NULL;
+[[- else]]
+
+CREATE INDEX idx_users_role ON users (role) WHERE deleted_at IS NULL;
+[[- end]]
+
+CREATE TABLE user_sessions (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    data BYTEA NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_user_sessions_user_id ON user_sessions (user_id);
+CREATE INDEX idx_user_sessions_expires_at ON user_sessions (expires_at);
+
+CREATE TABLE auth_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    purpose TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_auth_tokens_user_purpose ON auth_tokens (user_id, purpose);
+CREATE INDEX idx_auth_tokens_expires_at ON auth_tokens (expires_at);
+[[- if .WithOAuth]]
+
+CREATE TABLE user_identities (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (provider, subject)
+);
+[[- end]]
+
+CREATE TABLE audit_logs (
+    id TEXT PRIMARY KEY,
+    actor_id TEXT REFERENCES users (id),
+[[- if .WithTenantRLS]]
+    organisation_id TEXT REFERENCES organisations (id),
+[[- end]]
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_audit_logs_created_at ON audit_logs (created_at DESC);
+[[- end]]
+[[- if .WithVector]]
+
+CREATE TABLE vector_embeddings (
+    id TEXT PRIMARY KEY,
+    entity_table TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    column_name TEXT NOT NULL,
+[[- if .WithTenantRLS]]
+    organisation_id TEXT REFERENCES organisations (id),
+[[- end]]
+    content_hash TEXT NOT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    embedding vector(1536) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (entity_table, entity_id, column_name)
+);
+
+CREATE INDEX idx_vector_embeddings_hnsw_cosine
+    ON vector_embeddings USING hnsw (embedding vector_cosine_ops)
+    WITH (m = 16, ef_construction = 64);
+
+CREATE INDEX idx_vector_embeddings_lookup
+    ON vector_embeddings (entity_table, column_name, entity_id);
+
+CREATE INDEX idx_vector_embeddings_metadata_gin
+    ON vector_embeddings USING gin (metadata jsonb_path_ops);
+[[- end]]
+[[- if .WithTenantRLS]]
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '[[.DBName]]_tenant_rls') THEN
+        CREATE ROLE [[.DBName]]_tenant_rls NOLOGIN NOBYPASSRLS;
+    END IF;
+END
+$$;
+
+GRANT USAGE ON SCHEMA public TO [[.DBName]]_tenant_rls;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO [[.DBName]]_tenant_rls;
+
+ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_logs FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY audit_logs_tenant_isolation ON audit_logs
+    USING (
+        current_setting('app.bypass_rls', true) = 'on'
+        OR organisation_id = NULLIF(current_setting('app.current_org_id', true), '')
+    )
+    WITH CHECK (
+        current_setting('app.bypass_rls', true) = 'on'
+        OR organisation_id = NULLIF(current_setting('app.current_org_id', true), '')
+    );
+[[- if .WithVector]]
+
+ALTER TABLE vector_embeddings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE vector_embeddings FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY vector_embeddings_tenant_isolation ON vector_embeddings
+    USING (
+        current_setting('app.bypass_rls', true) = 'on'
+        OR organisation_id IS NULL
+        OR organisation_id = NULLIF(current_setting('app.current_org_id', true), '')
+    )
+    WITH CHECK (
+        current_setting('app.bypass_rls', true) = 'on'
+        OR organisation_id IS NULL
+        OR organisation_id = NULLIF(current_setting('app.current_org_id', true), '')
+    );
+[[- end]]
+[[- end]]
+
+-- +goose StatementEnd
+
+-- +goose Down
+-- +goose StatementBegin
+[[- if .WithVector]]
+DROP TABLE IF EXISTS vector_embeddings;
+[[- end]]
+[[- if .WithAuth]]
+DROP TABLE IF EXISTS audit_logs;
+[[- if .WithOAuth]]
+DROP TABLE IF EXISTS user_identities;
+[[- end]]
+DROP TABLE IF EXISTS auth_tokens;
+DROP TABLE IF EXISTS user_sessions;
+DROP TABLE IF EXISTS users;
+[[- end]]
+[[- if .WithTenantRLS]]
+DROP TABLE IF EXISTS organisations;
+[[- end]]
+DROP TABLE IF EXISTS rate_limit_counters;
+-- +goose StatementEnd

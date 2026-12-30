@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+
+FROM oven/bun:1-alpine AS node-deps
+WORKDIR /app
+COPY package.json bun.lock* ./
+COPY patches ./patches
+RUN bun install --frozen-lockfile || bun install
+
+FROM golang:1.27.5-alpine AS builder
+WORKDIR /app
+
+RUN apk add --no-cache git ca-certificates tzdata ffmpeg
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+COPY --from=node-deps /app/node_modules ./node_modules
+
+RUN go generate ./ui/components \
+	&& go tool templ generate \
+	&& go run ./cmd/[[.AppSlug]] assets build
+
+ARG VERSION=dev
+ARG COMMIT=none
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+RUN go build -trimpath -buildvcs=false \
+	-ldflags="-s -w -X [[.ModulePath]]/internal/cli.Version=${VERSION} -X [[.ModulePath]]/internal/cli.Commit=${COMMIT}" \
+	-o /app/bin/[[.AppSlug]] ./cmd/[[.AppSlug]]
+
+FROM alpine:3.21 AS runner
+RUN apk add --no-cache ca-certificates tzdata
+
+WORKDIR /app
+COPY --from=builder /app/bin/[[.AppSlug]] /app/bin/[[.AppSlug]]
+RUN ln -s /app/bin/[[.AppSlug]] /usr/local/bin/[[.AppSlug]]
+
+RUN addgroup -S app && adduser -S app -G app && chown -R app:app /app
+USER app
+
+EXPOSE [[.Port]]
+ENV PORT=[[.Port]] APP_ENV=production PATH="/app/bin:${PATH}"
+CMD ["/app/bin/[[.AppSlug]]", "serve"]

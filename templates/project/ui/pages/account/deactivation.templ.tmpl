@@ -1,0 +1,134 @@
+package account
+
+import (
+	"fmt"
+
+	"[[.ModulePath]]/ui/components"
+	"[[.ModulePath]]/ui/layouts"
+)
+
+type ConfirmDeactivationProps struct {
+	Token     string
+	Email     string
+	FullName  string
+	PurgeDate string
+	GraceDays int
+	Error     string
+}
+
+type CancelDeactivationProps struct {
+	Token    string
+	Email    string
+	FullName string
+	Error    string
+}
+
+templ ConfirmDeactivation(p ConfirmDeactivationProps) {
+	@layouts.App("Confirm account deactivation") {
+		<div class="mx-auto max-w-lg py-6">
+			<div class="space-y-6 card-surface-primary p-8">
+				<div class="space-y-2 text-center">
+					@components.BrandMark("mx-auto size-8 text-base-content")
+					<h1 class="font-display text-2xl font-bold text-base-content">Confirm account deactivation</h1>
+					if p.Email != "" {
+						<p class="text-xs text-base-content/70">
+							Account: <strong class="text-base-content">{ p.Email }</strong>
+						</p>
+					}
+				</div>
+				@components.Alert("error", p.Error)
+				if p.Token != "" && p.Error == "" {
+					<div class="space-y-2.5 rounded-xl border border-base-300 bg-base-100 p-4 text-xs/relaxed text-base-content/80">
+						<p class="font-semibold text-base-content">
+							Hi { p.FullName }, here is what happens when you confirm:
+						</p>
+						<ul class="list-disc space-y-1.5 pl-4">
+							<li>All active sessions are signed out immediately and your account is hidden.</li>
+							<li>Your <strong>{ fmt.Sprintf("%d-day recovery grace period", p.GraceDays) }</strong> runs until <strong>{ p.PurgeDate }</strong>.</li>
+							<li>Reminder notifications are sent at <strong>15, 7, and 1 day</strong> remaining.</li>
+							<li>Sign back in anytime before { p.PurgeDate } to cancel deactivation and restore automatically.</li>
+							<li>After the grace period ends, personal data is permanently removed and anonymized.</li>
+						</ul>
+					</div>
+					<div class="flex flex-col gap-3 sm:flex-row">
+						<form method="POST" action="/account/deactivate/confirm" class="flex-1">
+							<input type="hidden" name="token" value={ p.Token }/>
+							<button type="submit" class="btn w-full btn-error">
+								<span class="submit-idle">Start { fmt.Sprintf("%d-day", p.GraceDays) } deactivation</span>
+								<span class="submit-busy">
+									<span class="loading loading-xs loading-spinner" aria-hidden="true"></span>
+									<span>Deactivating...</span>
+								</span>
+							</button>
+						</form>
+						<form method="POST" action="/account/deactivate/cancel" class="flex-1">
+							<input type="hidden" name="token" value={ p.Token }/>
+							<button type="submit" class="btn w-full btn-outline">
+								<span class="submit-idle">Keep my account active</span>
+								<span class="submit-busy">
+									<span class="loading loading-xs loading-spinner" aria-hidden="true"></span>
+									<span>Canceling...</span>
+								</span>
+							</button>
+						</form>
+					</div>
+				} else {
+					<div class="text-center">
+						<a href="/login" class="btn btn-primary btn-sm">Return to sign in</a>
+					</div>
+				}
+			</div>
+		</div>
+	}
+}
+
+templ CancelDeactivation(p CancelDeactivationProps) {
+	@layouts.App("Cancel account deactivation") {
+		<div class="mx-auto max-w-lg py-6">
+			<div class="space-y-6 card-surface-primary p-8">
+				<div class="space-y-2 text-center">
+					@components.BrandMark("mx-auto size-8 text-base-content")
+					<h1 class="font-display text-2xl font-bold text-base-content">Keep your account active?</h1>
+					if p.Email != "" {
+						<p class="text-xs text-base-content/70">
+							Account: <strong class="text-base-content">{ p.Email }</strong>
+						</p>
+					}
+				</div>
+				@components.Alert("error", p.Error)
+				if p.Token != "" && p.Error == "" {
+					<div class="space-y-2 rounded-xl border border-base-300 bg-base-100 p-4 text-xs/relaxed text-base-content/80">
+						<p class="font-semibold text-base-content">
+							Hi { p.FullName }, confirm below to cancel your pending deactivation request.
+						</p>
+						<p>
+							Canceling invalidates the emailed deactivation link immediately and keeps your account untouched.
+						</p>
+					</div>
+					<div class="flex flex-col gap-3 sm:flex-row">
+						<form method="POST" action="/account/deactivate/cancel" class="flex-1">
+							<input type="hidden" name="token" value={ p.Token }/>
+							<button type="submit" class="btn w-full btn-primary">
+								<span class="submit-idle">Yes, keep account active</span>
+								<span class="submit-busy">
+									<span class="loading loading-xs loading-spinner" aria-hidden="true"></span>
+									<span>Canceling...</span>
+								</span>
+							</button>
+						</form>
+						<a
+							href={ templ.SafeURL("/account/deactivate/confirm?token=" + p.Token) }
+							class="btn flex-1 btn-outline"
+						>
+							Review deactivation
+						</a>
+					</div>
+				} else {
+					<div class="text-center">
+						<a href="/login" class="btn btn-primary btn-sm">Return to sign in</a>
+					</div>
+				}
+			</div>
+		</div>
+	}
+}

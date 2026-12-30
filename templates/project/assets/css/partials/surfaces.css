@@ -1,0 +1,136 @@
+@utility card-surface {
+  @apply bg-base-200 border border-base-300 rounded-2xl transition-[transform,box-shadow,border-color] duration-150 ease-out;
+  box-shadow: 0 3px 0 0 var(--color-base-300);
+
+  &:hover {
+    border-color: --alpha(var(--color-base-content) / 28%);
+    box-shadow: 0 3px 0 0 --alpha(var(--color-base-content) / 20%);
+  }
+}
+
+@utility card-surface-primary {
+  @apply bg-base-200 rounded-2xl transition-[transform,box-shadow,border-color] duration-150 ease-out;
+  border: 1px solid --alpha(var(--color-base-content) / 22%);
+  box-shadow: 0 3px 0 0 --alpha(var(--color-base-content) / 14%);
+}
+
+@utility stats-surface {
+  @apply bg-base-200 border border-base-300 rounded-2xl;
+  box-shadow: 0 3px 0 0 var(--color-base-300);
+}
+
+@utility dropdown-surface {
+  @apply bg-base-200 border border-base-300 rounded-2xl;
+  box-shadow: 0 4px 0 0 var(--color-base-300);
+}
+
+@utility field-surface {
+  @apply rounded-xl border border-base-300 bg-base-100 transition-[border-color,box-shadow] duration-150 ease-out;
+  box-shadow: 0 2px 0 0 var(--color-base-300);
+
+  &:hover:not(:disabled):not(:focus):not(:focus-within) {
+    border-color: --alpha(var(--color-base-content) / 32%);
+    box-shadow: 0 2px 0 0 --alpha(var(--color-base-content) / 22%);
+  }
+
+  &:focus,
+  &:focus-within,
+  &:focus-visible {
+    border-color: var(--color-primary);
+    box-shadow: 0 2px 0 0 --alpha(var(--color-primary) / 45%);
+    outline: none;
+  }
+}
+
+@layer utilities {
+  :is(.input, .select, .textarea, .file-input):not(.input-ghost):not(.select-ghost):not(.textarea-ghost) {
+    @apply field-surface;
+
+    &:disabled,
+    &[disabled] {
+      @apply cursor-not-allowed opacity-70;
+      box-shadow: none;
+    }
+  }
+}
+
+@layer components {
+  .icon-tile {
+    @apply inline-flex items-center justify-center rounded-xl shrink-0 transition-[transform,box-shadow] duration-150 ease-out;
+  }
+
+  .icon-tile-primary {
+    @apply bg-base-100 text-base-content;
+    border: 1px solid --alpha(var(--color-base-content) / 22%);
+    box-shadow: 0 3px 0 0 var(--color-base-300);
+  }
+
+  .icon-tile-info {
+    @apply bg-base-100 text-info;
+    border: 1px solid --alpha(var(--color-info) / 40%);
+    box-shadow: 0 3px 0 0 --alpha(var(--color-info) / 35%);
+  }
+
+  .icon-tile-warning {
+    @apply bg-base-100 text-warning;
+    border: 1px solid --alpha(var(--color-warning) / 42%);
+    box-shadow: 0 3px 0 0 --alpha(var(--color-warning) / 35%);
+  }
+
+  .icon-tile-error {
+    @apply bg-base-100 text-error;
+    border: 1px solid --alpha(var(--color-error) / 40%);
+    box-shadow: 0 3px 0 0 --alpha(var(--color-error) / 35%);
+  }
+
+  .icon-tile-neutral {
+    @apply bg-base-100 text-base-content/80 border border-base-300;
+    box-shadow: 0 3px 0 0 var(--color-base-300);
+  }
+
+  .badge {
+    @apply inline-flex items-center justify-center gap-1 rounded-md leading-none whitespace-nowrap;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 leading-none;
+  }
+
+  .theme-icon-sun {
+    @apply inline-flex;
+  }
+
+  .theme-icon-moon {
+    @apply hidden;
+  }
+
+  html[data-theme="app-light"] {
+    & .theme-icon-sun {
+      @apply hidden;
+    }
+
+    & .theme-icon-moon {
+      @apply inline-flex;
+    }
+  }
+
+  .dashboard-rail {
+    transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    @media (width >= 64rem) {
+      width: 15rem;
+
+      &.is-collapsed {
+        width: 4.5rem;
+
+        & .rail-link {
+          @apply justify-center px-0;
+        }
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+}

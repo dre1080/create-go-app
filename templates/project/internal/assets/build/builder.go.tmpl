@@ -1,0 +1,226 @@
+package build
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/evanw/esbuild/pkg/api"
+	"github.com/fsnotify/fsnotify"
+
+	"[[.ModulePath]]/internal/assets"
+	"[[.ModulePath]]/internal/assets/build/plugins"
+)
+
+// Options configures a frontend asset build or watch session.
+type Options struct {
+	RootDir      string
+	ManifestFile string
+	Prod         bool
+}
+
+func buildOptions(ctx context.Context, opts Options) api.BuildOptions {
+	var (
+		mu    sync.Mutex
+		media map[string]string
+	)
+	setMedia := func(m map[string]string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		media = m
+	}
+	getMedia := func() map[string]string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return media
+	}
+
+	entryNames := "[dir]/[name]"
+	assetNames := "css/files/[name]"
+
+	chunkNames := "js/chunks/[name]"
+	if opts.Prod {
+		entryNames = "[dir]/[name]-[hash]"
+		assetNames = "css/files/[name]-[hash]"
+		chunkNames = "js/chunks/[name]-[hash]"
+	}
+
+	manifestFile := opts.ManifestFile
+	if manifestFile == "" {
+		manifestFile = assets.DefaultManifestFile
+	}
+
+	return api.BuildOptions{
+		AbsWorkingDir: opts.RootDir,
+		EntryPointsAdvanced: []api.EntryPoint{
+			{InputPath: "assets/js/app.js", OutputPath: "js/app"},
+			{InputPath: "assets/css/input.css", OutputPath: "css/output"},
+		},
+		Outdir:            filepath.Join(opts.RootDir, "static"),
+		EntryNames:        entryNames,
+		AssetNames:        assetNames,
+		ChunkNames:        chunkNames,
+		Bundle:            true,
+		Write:             true,
+		MinifyWhitespace:  opts.Prod,
+		MinifyIdentifiers: opts.Prod,
+		MinifySyntax:      opts.Prod,
+		Splitting:         opts.Prod,
+		Format:            api.FormatESModule,
+		Metafile:          opts.Prod,
+		Target:            api.ES2022,
+		Platform:          api.PlatformBrowser,
+		Loader: map[string]api.Loader{
+			".woff2": api.LoaderFile,
+			".woff":  api.LoaderFile,
+			".ttf":   api.LoaderFile,
+			".svg":   api.LoaderFile,
+		},
+		Plugins: []api.Plugin{
+			plugins.Tailwind(ctx, opts.RootDir, opts.Prod),
+			plugins.SyncStatic(ctx, opts.RootDir, opts.Prod, setMedia),
+			plugins.Manifest(opts.RootDir, opts.Prod, manifestFile, getMedia),
+		},
+		LogLevel: api.LogLevelWarning,
+	}
+}
+
+// Build runs one frontend compilation pass using Go esbuild.
+func Build(ctx context.Context, opts Options) error {
+	if opts.RootDir == "" {
+		opts.RootDir = "."
+	}
+
+	absRoot, err := filepath.Abs(opts.RootDir)
+	if err != nil {
+		return fmt.Errorf("resolve root dir: %w", err)
+	}
+
+	opts.RootDir = absRoot
+	if opts.ManifestFile == "" {
+		opts.ManifestFile = assets.DefaultManifestFile
+	}
+
+	for _, sub := range []string{"css", "js"} {
+		target := filepath.Join(opts.RootDir, "static", sub)
+		if err := os.RemoveAll(target); err != nil {
+			return fmt.Errorf("clean %s: %w", target, err)
+		}
+	}
+
+	if !opts.Prod {
+		_ = os.Remove(filepath.Join(opts.RootDir, "static", opts.ManifestFile))
+	}
+
+	res := api.Build(buildOptions(ctx, opts))
+	if len(res.Errors) > 0 {
+		return fmt.Errorf("esbuild failed: %s", res.Errors[0].Text)
+	}
+
+	if opts.Prod {
+		slog.Info(
+			"production assets built",
+			"manifest",
+			filepath.Join(opts.RootDir, "static", opts.ManifestFile),
+		)
+	} else {
+		slog.Info("development assets built")
+	}
+
+	return nil
+}
+
+// Watch runs an incremental esbuild watcher over assets/ and ui/ via fsnotify.
+func Watch(ctx context.Context, opts Options) error {
+	if opts.RootDir == "" {
+		opts.RootDir = "."
+	}
+
+	absRoot, err := filepath.Abs(opts.RootDir)
+	if err != nil {
+		return fmt.Errorf("resolve root dir: %w", err)
+	}
+
+	opts.RootDir = absRoot
+
+	ebCtx, ctxErr := api.Context(buildOptions(ctx, opts))
+	if ctxErr != nil {
+		return fmt.Errorf("create esbuild context: %s", ctxErr.Error())
+	}
+	defer ebCtx.Dispose()
+
+	if err := ebCtx.Watch(api.WatchOptions{}); err != nil {
+		return fmt.Errorf("start esbuild watch: %w", err)
+	}
+
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return fmt.Errorf("create fsnotify watcher: %w", err)
+	}
+	defer func() { _ = watcher.Close() }()
+
+	for _, root := range []string{filepath.Join(opts.RootDir, "ui"), filepath.Join(opts.RootDir, "assets")} {
+		_ = addWatchRecursive(watcher, root)
+	}
+
+	slog.Info("watching assets and templates with Go esbuild")
+
+	var debounce *time.Timer
+	rebuild := func() {
+		if debounce != nil {
+			debounce.Stop()
+		}
+
+		debounce = time.AfterFunc(120*time.Millisecond, func() {
+			res := ebCtx.Rebuild()
+			if len(res.Errors) > 0 {
+				slog.Error("asset rebuild failed", "error", res.Errors[0].Text)
+			}
+		})
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return nil
+			}
+
+			if event.Has(fsnotify.Create) {
+				if info, statErr := os.Stat(event.Name); statErr == nil && info.IsDir() {
+					_ = watcher.Add(event.Name)
+				}
+			}
+
+			if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) ||
+				event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
+				rebuild()
+			}
+
+		case watchErr, ok := <-watcher.Errors:
+			if !ok {
+				return nil
+			}
+
+			slog.Warn("asset watcher error", "error", watchErr)
+		}
+	}
+}
+
+func addWatchRecursive(w *fsnotify.Watcher, root string) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+
+		return w.Add(path)
+	})
+}

@@ -1,0 +1,236 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"[[.ModulePath]]/internal/auth"
+	"[[.ModulePath]]/internal/config"
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/devcontainers"
+	"[[.ModulePath]]/internal/ids"
+	"[[.ModulePath]]/internal/rbac"
+	"[[.ModulePath]]/internal/validator"
+)
+
+func resolveCLIAuthDBURL(ctx context.Context, cfg config.Config) (string, error) {
+	if cfg.IsDevelopment() && !cfg.SkipContainers {
+		devSvc, err := devcontainers.Start(ctx)
+		if err != nil {
+			return "", fmt.Errorf("boot dev testcontainers: %w", err)
+		}
+
+		return devSvc.DatabaseURL, nil
+	}
+
+	return cfg.DatabaseURL, nil
+}
+
+func newCreateUserCmd() *cobra.Command {
+	var (
+		email    string
+		password string
+		fullName string
+		roleStr  string
+	)
+
+	cmd := &cobra.Command{
+		Use:     "create-user",
+		GroupID: groupOperations,
+		Short:   "Create a user account with Argon2id hashing and TypeID primary key",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			email = strings.TrimSpace(strings.ToLower(email))
+			if ok, msg := validator.ValidateEmailSyntax(email); !ok {
+				return fmt.Errorf("invalid email: %s", msg)
+			}
+
+			generated := false
+			if password == "" {
+				gen, err := auth.GeneratePassword(20)
+				if err != nil {
+					return err
+				}
+
+				password = gen
+				generated = true
+			} else if msg := validator.FriendlyPasswordError(password, email, fullName); msg != "" {
+				return fmt.Errorf("weak password: %s", msg)
+			}
+
+			role, valid := rbac.ParseRole(roleStr)
+			if !valid {
+				return fmt.Errorf(
+					"invalid role %q (allowed: user, staff, admin, super_admin)",
+					roleStr,
+				)
+			}
+
+			cfg, err := config.Load()
+			if err != nil {
+				return err
+			}
+
+			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			defer cancel()
+
+			dbURL, err := resolveCLIAuthDBURL(ctx, cfg)
+			if err != nil {
+				return err
+			}
+
+			pool, err := database.NewPool(ctx, dbURL)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+
+			userID, err := ids.NewUser()
+			if err != nil {
+				return err
+			}
+
+			hash, err := auth.HashPassword(password)
+			if err != nil {
+				return err
+			}
+
+			user, err := database.New(pool).CreateUser(ctx, database.CreateUserParams{
+				ID:           userID,
+				Email:        email,
+				FullName:     strings.TrimSpace(fullName),
+				PasswordHash: hash,
+				Role:         string(role),
+			})
+			if err != nil {
+				return fmt.Errorf("create user: %w", err)
+			}
+
+			passNote := ""
+			if generated {
+				passNote = " (auto-generated)"
+			}
+
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Created user %s:\n", user.ID)
+			fmt.Fprintf(out, "  Email:    %s\n", user.Email)
+			fmt.Fprintf(out, "  Password: %s%s\n", password, passNote)
+			fmt.Fprintf(out, "  Role:     %s\n", user.Role)
+
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&email, "email", "", "Account email address")
+	cmd.Flags().
+		StringVar(&password, "password", "", "Account password (leave empty to auto-generate)")
+	cmd.Flags().StringVar(&fullName, "name", "", "Full display name")
+	cmd.Flags().
+		StringVar(&roleStr, "role", string(rbac.RoleAdmin), "Role: user, staff, admin, super_admin")
+	_ = cmd.MarkFlagRequired("email")
+
+	return cmd
+}
+
+func newCreateAdminCmd() *cobra.Command {
+	var (
+		email    string
+		password string
+		fullName string
+	)
+
+	cmd := &cobra.Command{
+		Use:     "create-admin",
+		Aliases: []string{"seed-admin"},
+		GroupID: groupOperations,
+		Short:   "Create or seed the default super_admin account (auto-generates password if omitted)",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load()
+			if err != nil {
+				return err
+			}
+
+			defaultEmail := strings.TrimSpace(strings.ToLower(cfg.SuperAdmin.Email))
+			if strings.TrimSpace(email) == "" {
+				email = defaultEmail
+			}
+
+			if strings.TrimSpace(fullName) == "" {
+				fullName = cfg.SuperAdmin.Name
+			}
+
+			email = strings.TrimSpace(strings.ToLower(email))
+			if password == "" && email == defaultEmail {
+				password = cfg.SuperAdmin.Password
+			}
+
+			if ok, msg := validator.ValidateEmailSyntax(email); !ok {
+				return fmt.Errorf("invalid email: %s (pass --email or set SUPER_ADMIN_EMAIL)", msg)
+			}
+
+			generated := false
+			if password == "" {
+				gen, genErr := auth.GeneratePassword(20)
+				if genErr != nil {
+					return genErr
+				}
+
+				password = gen
+				generated = true
+			} else if msg := validator.FriendlyPasswordError(password, email, fullName); msg != "" {
+				return fmt.Errorf("weak password: %s", msg)
+			}
+
+			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			defer cancel()
+
+			dbURL, err := resolveCLIAuthDBURL(ctx, cfg)
+			if err != nil {
+				return err
+			}
+
+			pool, err := database.NewPool(ctx, dbURL)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+
+			created, err := auth.EnsureSuperAdmin(ctx, pool, email, fullName, password)
+			if err != nil {
+				return err
+			}
+
+			out := cmd.OutOrStdout()
+			if !created {
+				fmt.Fprintf(out, "Super admin already exists: %s\n", email)
+				return nil
+			}
+
+			passNote := ""
+			if generated {
+				passNote = " (auto-generated)"
+			}
+
+			fmt.Fprintln(out, "Created super admin account:")
+			fmt.Fprintf(out, "  Email:    %s\n", email)
+			fmt.Fprintf(out, "  Password: %s%s\n", password, passNote)
+			fmt.Fprintf(out, "  Role:     %s\n", rbac.RoleSuperAdmin)
+			fmt.Fprintf(out, "  Sign in:  %s/login\n", strings.TrimRight(cfg.BaseURL, "/"))
+
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&email, "email", "", "Super admin email (defaults to SUPER_ADMIN_EMAIL)")
+	cmd.Flags().
+		StringVar(&password, "password", "", "Super admin password (defaults to SUPER_ADMIN_PASSWORD, or auto-generated)")
+	cmd.Flags().
+		StringVar(&fullName, "name", "", "Super admin display name (defaults to SUPER_ADMIN_NAME)")
+
+	return cmd
+}

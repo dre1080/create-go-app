@@ -1,0 +1,159 @@
+package validator
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	emailverifier "github.com/AfterShip/email-verifier"
+	"golang.org/x/sync/singleflight"
+)
+
+var (
+	syntaxVerifier = emailverifier.NewVerifier().EnableDomainSuggest()
+	mxCacheMu      sync.RWMutex
+	mxCache        = map[string]mxCacheEntry{}
+	mxFlight       singleflight.Group
+
+	knownDisposableDomains = map[string]struct{}{
+		"tempmail.com":      {},
+		"temp-mail.org":     {},
+		"guerrillamail.com": {},
+		"mailinator.com":    {},
+		"10minutemail.com":  {},
+		"yopmail.com":       {},
+		"trashmail.com":     {},
+		"throwawaymail.com": {},
+		"sharklasers.com":   {},
+		"dispostable.com":   {},
+		"getnada.com":       {},
+	}
+)
+
+type mxCacheEntry struct {
+	valid     bool
+	expiresAt time.Time
+}
+
+const maxMXCacheEntries = 4096
+
+// ValidateEmailSyntax checks syntax and blocks disposable domains synchronously
+// with zero network DNS calls (safe for debounced Datastar SSE keystrokes).
+func ValidateEmailSyntax(email string) (bool, string) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	if email == "" {
+		return false, "Please enter your email address."
+	}
+
+	syntax := syntaxVerifier.ParseAddress(email)
+	if !syntax.Valid {
+		return false, "Please enter a valid email address (for example, name@company.com)."
+	}
+
+	if _, blocked := knownDisposableDomains[syntax.Domain]; blocked ||
+		syntaxVerifier.IsDisposable(syntax.Domain) {
+		return false, "Temporary or disposable email addresses are not supported."
+	}
+
+	return true, ""
+}
+
+// ValidateEmailAddress verifies syntax, disposable status, and cached DNS MX records
+// using singleflight with a bounded 2-second timeout.
+func ValidateEmailAddress(email string) (bool, string) {
+	email = strings.TrimSpace(strings.ToLower(email))
+
+	ok, msg := ValidateEmailSyntax(email)
+	if !ok {
+		return false, msg
+	}
+
+	_, domain, found := strings.Cut(email, "@")
+	if !found || domain == "" {
+		return false, "Please enter a valid email address."
+	}
+
+	if hasMX, cached := lookupMXCache(domain); cached {
+		if !hasMX {
+			return false, "We could not verify mail delivery for that domain. Please double-check the spelling."
+		}
+
+		return true, ""
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	res, _, _ := mxFlight.Do(domain, func() (any, error) {
+		records, err := net.DefaultResolver.LookupMX(ctx, domain)
+		if err != nil {
+			var dnsErr *net.DNSError
+			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+				storeMXCache(domain, false, 2*time.Minute)
+				return false, nil
+			}
+
+			return true, nil
+		}
+
+		hasMX := len(records) > 0
+		if hasMX {
+			storeMXCache(domain, true, 10*time.Minute)
+		} else {
+			storeMXCache(domain, false, 2*time.Minute)
+		}
+
+		return hasMX, nil
+	})
+
+	if hasMX, ok := res.(bool); ok && !hasMX {
+		return false, "We could not verify mail delivery for that domain. Please double-check the spelling."
+	}
+
+	return true, ""
+}
+
+func lookupMXCache(domain string) (bool, bool) {
+	mxCacheMu.RLock()
+	defer mxCacheMu.RUnlock()
+
+	entry, ok := mxCache[domain]
+	if !ok || time.Now().After(entry.expiresAt) {
+		return false, false
+	}
+
+	return entry.valid, true
+}
+
+func storeMXCache(domain string, valid bool, ttl time.Duration) {
+	now := time.Now()
+
+	mxCacheMu.Lock()
+	defer mxCacheMu.Unlock()
+
+	if len(mxCache) >= maxMXCacheEntries {
+		for k, v := range mxCache {
+			if now.After(v.expiresAt) {
+				delete(mxCache, k)
+			}
+		}
+
+		if len(mxCache) >= maxMXCacheEntries {
+			evictTarget := maxMXCacheEntries / 4
+			evicted := 0
+			for k := range mxCache {
+				delete(mxCache, k)
+
+				evicted++
+				if evicted >= evictTarget {
+					break
+				}
+			}
+		}
+	}
+
+	mxCache[domain] = mxCacheEntry{valid: valid, expiresAt: now.Add(ttl)}
+}

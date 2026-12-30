@@ -1,0 +1,111 @@
+package flash
+
+import (
+	"encoding/base64"
+	"net/http"
+	"strings"
+	"sync/atomic"
+
+	"github.com/labstack/echo/v5"
+)
+
+// CookieName holds the single-use flash cookie name.
+const CookieName = "_flash"
+
+// Variant maps onto DaisyUI alert styles.
+type Variant string
+
+const (
+	Success Variant = "success"
+	Error   Variant = "error"
+	Info    Variant = "info"
+	Warning Variant = "warning"
+)
+
+const maxMessageBytes = 3 << 10
+
+// Message pairs a validated Variant with text.
+type Message struct {
+	Variant Variant
+	Text    string
+}
+
+var forceSecure atomic.Bool
+
+// SetSecure forces the Secure attribute on flash cookies (staging/production).
+func SetSecure(secure bool) {
+	forceSecure.Store(secure)
+}
+
+func normalizeVariant(v Variant) Variant {
+	switch v {
+	case Success, Error, Info, Warning:
+		return v
+	default:
+		return Info
+	}
+}
+
+func isSecureRequest(c *echo.Context) bool {
+	return forceSecure.Load() || c.Request().TLS != nil || c.Scheme() == "https"
+}
+
+// Set stores a single-use flash message before redirecting.
+func Set(c *echo.Context, variant Variant, message string) {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return
+	}
+
+	if len(message) > maxMessageBytes {
+		message = strings.ToValidUTF8(message[:maxMessageBytes], "")
+	}
+
+	encoded := string(normalizeVariant(variant)) + "|" +
+		base64.RawURLEncoding.EncodeToString([]byte(message))
+	//nolint:gosec // G124: Secure is enforced via SetSecure in prod/staging; HttpOnly and SameSiteLax are set.
+	c.SetCookie(&http.Cookie{
+		Name:     CookieName,
+		Value:    encoded,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecureRequest(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func SetSuccess(c *echo.Context, msg string) { Set(c, Success, msg) }
+func SetError(c *echo.Context, msg string)   { Set(c, Error, msg) }
+func SetInfo(c *echo.Context, msg string)    { Set(c, Info, msg) }
+func SetWarning(c *echo.Context, msg string) { Set(c, Warning, msg) }
+
+// Pop reads and immediately clears any pending flash message.
+func Pop(c *echo.Context) (Message, bool) {
+	ck, err := c.Cookie(CookieName)
+	if err != nil || ck.Value == "" {
+		return Message{}, false
+	}
+
+	//nolint:gosec // G124: Secure is enforced via SetSecure in prod/staging; HttpOnly and SameSiteLax are set.
+	c.SetCookie(&http.Cookie{
+		Name:     CookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   isSecureRequest(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	variantPart, encoded, ok := strings.Cut(ck.Value, "|")
+	if !ok {
+		return Message{}, false
+	}
+
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return Message{}, false
+	}
+
+	return Message{Variant: normalizeVariant(Variant(variantPart)), Text: string(raw)}, true
+}

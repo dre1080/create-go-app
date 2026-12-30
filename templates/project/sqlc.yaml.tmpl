@@ -1,0 +1,43 @@
+version: "2"
+sql:
+  - schema: "db/migrations"
+    queries: "db/queries"
+    engine: "postgresql"
+    gen:
+      go:
+        package: "database"
+        out: "internal/database"
+        sql_package: "pgx/v5"
+        emit_json_tags: true
+        emit_interface: true
+        emit_exact_table_names: true
+        initialisms:
+          - id
+          - url
+          - uri
+          - ip
+          - api
+          - http
+          - https
+          - html
+          - json
+          - rls
+          - mfa
+          - totp
+          - s3
+          - cdn
+          - csrf
+          - csp
+          - uuid
+          - hnsw
+          - sql
+          - smtp
+          - sse
+[[- if .WithVector]]
+        overrides:
+          - db_type: "vector"
+            go_type:
+              import: "github.com/pgvector/pgvector-go"
+              package: "pgvector"
+              type: "Vector"
+[[- end]]

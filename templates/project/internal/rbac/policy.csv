@@ -1,0 +1,19 @@
+p, user, dashboard, read, allow
+p, user, profile, read, allow
+p, user, profile, write, allow
+
+p, staff, admin:console, read, allow
+p, staff, admin:users, read, allow
+
+p, admin, admin:users, write, allow
+p, admin, admin:users, manage, allow
+p, admin, admin:staff, manage, allow
+p, admin, admin:audit, read, allow
+
+p, super_admin, system:jobs, read, allow
+p, super_admin, system:jobs, manage, allow
+p, super_admin, system:settings, manage, allow
+
+g, staff, user
+g, admin, staff
+g, super_admin, admin

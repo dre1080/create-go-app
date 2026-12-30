@@ -1,0 +1,23 @@
+-- name: GetSessionByTokenHash :one
+SELECT id, user_id, data, expires_at
+FROM user_sessions
+WHERE token_hash = $1 AND expires_at > $2;
+
+-- name: InsertSessionIfAbsent :execrows
+INSERT INTO user_sessions (id, token_hash, user_id, data, expires_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (token_hash) DO NOTHING;
+
+-- name: UpdateSessionData :execrows
+UPDATE user_sessions
+SET data = $2, expires_at = $3, updated_at = NOW()
+WHERE token_hash = $1 AND expires_at > $4;
+
+-- name: DeleteSessionByTokenHash :execrows
+DELETE FROM user_sessions WHERE token_hash = $1;
+
+-- name: DeleteExpiredSessions :exec
+DELETE FROM user_sessions WHERE expires_at <= NOW();
+
+-- name: DeleteUserSessions :exec
+DELETE FROM user_sessions WHERE user_id = $1;

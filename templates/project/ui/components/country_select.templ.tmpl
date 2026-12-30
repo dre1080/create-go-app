@@ -1,0 +1,65 @@
+package components
+
+import (
+	"strings"
+
+	"[[.ModulePath]]/internal/validator"
+)
+
+type CountrySelectProps struct {
+	ID       string
+	Name     string
+	Label    string
+	Selected string
+	Error    string
+	Required bool
+}
+
+func resolveSelectedCountry(selected string) string {
+	trimmed := strings.TrimSpace(selected)
+	if trimmed == "" {
+		return "US"
+	}
+
+	return validator.CountryByISO2(trimmed).ISO2
+}
+
+func countryComboboxOptions() []SelectOption {
+	pinned := validator.PinnedCountries()
+	rest := validator.RestCountries()
+	opts := make([]SelectOption, 0, len(pinned)+len(rest))
+
+	for _, c := range pinned {
+		opts = append(opts, SelectOption{
+			Value:      c.ISO2,
+			Label:      c.Flag + " " + c.Name,
+			SearchText: c.Name + " " + c.ISO2 + " " + c.DialCode,
+			Group:      "Popular",
+		})
+	}
+
+	for _, c := range rest {
+		opts = append(opts, SelectOption{
+			Value:      c.ISO2,
+			Label:      c.Flag + " " + c.Name,
+			SearchText: c.Name + " " + c.ISO2 + " " + c.DialCode,
+			Group:      "All Countries",
+		})
+	}
+
+	return opts
+}
+
+templ CountrySelect(p CountrySelectProps) {
+	@Combobox(ComboboxProps{
+		ID:                p.ID,
+		Name:              p.Name,
+		Label:             p.Label,
+		Value:             resolveSelectedCountry(p.Selected),
+		Placeholder:       "Select country...",
+		SearchPlaceholder: "Search country or code...",
+		ErrorText:         p.Error,
+		Options:           countryComboboxOptions(),
+		Required:          p.Required,
+	})
+}

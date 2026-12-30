@@ -1,0 +1,28 @@
+package auth
+
+import (
+	"fmt"
+
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
+)
+
+// GenerateTOTP provisions an RFC 6238 SHA1 6-digit TOTP secret for accountEmail.
+func GenerateTOTP(issuer, accountEmail string) (*otp.Key, error) {
+	key, err := totp.Generate(totp.GenerateOpts{
+		Issuer:      issuer,
+		AccountName: accountEmail,
+		Digits:      otp.DigitsSix,
+		Period:      30,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("generate totp key: %w", err)
+	}
+
+	return key, nil
+}
+
+// VerifyTOTP validates a 6-digit authenticator code against secret.
+func VerifyTOTP(code, secret string) bool {
+	return totp.Validate(code, secret)
+}

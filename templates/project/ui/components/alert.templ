@@ -1,0 +1,16 @@
+package components
+
+templ Alert(variant, message string) {
+	if message != "" {
+		<div
+			role="alert"
+			class={ "alert feedback-enter rounded-xl border text-sm font-medium " + map[string]string{
+				"success": "alert-success border-success/30",
+				"error":   "alert-error border-error/30",
+				"warning": "alert-warning border-warning/30",
+			}[variant] }
+		>
+			<span>{ message }</span>
+		</div>
+	}
+}

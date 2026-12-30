@@ -1,0 +1,30 @@
+package auth
+
+import (
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// DefaultGracePeriod is the standard 30-day recovery window before permanent archival.
+const DefaultGracePeriod = 30 * 24 * time.Hour
+
+// DeactivationReminderDays defines days-remaining reminder milestones during the grace period.
+var DeactivationReminderDays = []int{15, 7, 1}
+
+// EffectivePurgeAt resolves the permanent closure deadline for a deactivated account.
+func EffectivePurgeAt(deactivatedAt, purgeAt pgtype.Timestamptz, grace time.Duration) time.Time {
+	if purgeAt.Valid {
+		return purgeAt.Time
+	}
+
+	if grace <= 0 {
+		grace = DefaultGracePeriod
+	}
+
+	if deactivatedAt.Valid {
+		return deactivatedAt.Time.Add(grace)
+	}
+
+	return time.Now().UTC().Add(grace)
+}

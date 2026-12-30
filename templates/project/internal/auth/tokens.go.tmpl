@@ -1,0 +1,72 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/ids"
+)
+
+const (
+	// TokenPurposePasswordReset identifies single-use password reset tokens.
+	TokenPurposePasswordReset = "password_reset"
+	// TokenPurposeAccountDeactivation identifies 24-hour two-step deactivation tokens.
+	TokenPurposeAccountDeactivation = "account_deactivation"
+)
+
+// HashToken returns the lowercase SHA-256 hex digest of a raw secret token.
+func HashToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+// IssueSingleUseToken burns prior tokens for (userID, purpose) and stores a fresh
+// 256-bit cryptographically random token as a SHA-256 digest in auth_tokens.
+func IssueSingleUseToken(
+	ctx context.Context,
+	queries *database.Queries,
+	userID, purpose string,
+	ttl time.Duration,
+) (string, error) {
+	rawBytes := make([]byte, 32)
+	if _, err := rand.Read(rawBytes); err != nil {
+		return "", fmt.Errorf("generate random token: %w", err)
+	}
+
+	rawToken := hex.EncodeToString(rawBytes)
+	tokenHash := HashToken(rawToken)
+
+	if err := queries.DeleteAuthTokensByUserAndPurpose(
+		ctx,
+		database.DeleteAuthTokensByUserAndPurposeParams{
+			UserID:  userID,
+			Purpose: purpose,
+		},
+	); err != nil {
+		return "", fmt.Errorf("clear prior %s tokens: %w", purpose, err)
+	}
+
+	tokenID, err := ids.NewToken()
+	if err != nil {
+		return "", err
+	}
+
+	if _, err := queries.CreateAuthToken(ctx, database.CreateAuthTokenParams{
+		ID:        tokenID,
+		UserID:    userID,
+		TokenHash: tokenHash,
+		Purpose:   purpose,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(ttl), Valid: true},
+	}); err != nil {
+		return "", fmt.Errorf("store %s token: %w", purpose, err)
+	}
+
+	return rawToken, nil
+}

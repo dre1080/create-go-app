@@ -1,0 +1,99 @@
+package validator
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/nyaruka/phonenumbers"
+)
+
+// RegionForDialCode resolves an ISO-2 code ("US") or dial prefix ("+1") to ISO-2.
+func RegionForDialCode(countryOrDial string) string {
+	v := strings.TrimSpace(countryOrDial)
+	if len(v) == 2 && !strings.HasPrefix(v, "+") {
+		return CountryByISO2(v).ISO2
+	}
+
+	if v == "" {
+		return "US"
+	}
+
+	return CountryByDialCode(v).ISO2
+}
+
+// SplitPhone splits an E.164 or local phone string into (iso2, dialCode, national).
+func SplitPhone(rawPhone, defaultISO2 string) (iso2, dialCode, national string) {
+	def := CountryByISO2(defaultISO2)
+	trimmed := strings.TrimSpace(rawPhone)
+	if trimmed == "" {
+		return def.ISO2, def.DialCode, ""
+	}
+
+	if strings.HasPrefix(trimmed, "+") {
+		if num, err := phonenumbers.Parse(trimmed, ""); err == nil {
+			region := phonenumbers.GetRegionCodeForNumber(num)
+			c := CountryByDialCode(fmt.Sprintf("+%d", num.GetCountryCode()))
+			if region != "" && region != "ZZ" {
+				c = CountryByISO2(region)
+			}
+
+			return c.ISO2, c.DialCode, strconv.FormatUint(num.GetNationalNumber(), 10)
+		}
+
+		initCountries()
+
+		for _, c := range dialCodesByLen {
+			if after, ok := strings.CutPrefix(trimmed, c.DialCode); ok {
+				return c.ISO2, c.DialCode, strings.TrimSpace(after)
+			}
+		}
+
+		return def.ISO2, def.DialCode, trimmed
+	}
+
+	if num, err := phonenumbers.Parse(
+		trimmed,
+		def.ISO2,
+	); err == nil &&
+		phonenumbers.IsValidNumber(num) {
+		return def.ISO2, def.DialCode, strconv.FormatUint(num.GetNationalNumber(), 10)
+	}
+
+	return def.ISO2, def.DialCode, trimmed
+}
+
+// ValidateAndFormatE164 validates and normalizes rawPhone to E.164 format.
+func ValidateAndFormatE164(rawPhone, defaultRegion string) (string, error) {
+	phone := strings.TrimSpace(rawPhone)
+	if phone == "" {
+		return "", errors.New("please enter your phone number")
+	}
+
+	region := strings.ToUpper(strings.TrimSpace(defaultRegion))
+	if region == "" {
+		region = "US"
+	}
+
+	num, err := phonenumbers.Parse(phone, region)
+	if err != nil {
+		return "", errors.New("please enter a valid phone number")
+	}
+
+	if !phonenumbers.IsValidNumber(num) {
+		return "", errors.New("that phone number does not look valid for the selected country")
+	}
+
+	return phonenumbers.Format(num, phonenumbers.E164), nil
+}
+
+// NormalizePhoneWithDialCode parses rawPhone using countryOrDial (ISO-2 or "+code").
+func NormalizePhoneWithDialCode(rawPhone, countryOrDial string) (string, error) {
+	phone := strings.TrimSpace(rawPhone)
+	if phone == "" {
+		return "", nil
+	}
+
+	return ValidateAndFormatE164(phone, RegionForDialCode(countryOrDial))
+}

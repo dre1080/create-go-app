@@ -1,0 +1,73 @@
+package assets
+
+import (
+	"context"
+	"encoding/json/v2"
+)
+
+// Resolver maps a logical asset path to its final deployable URL.
+type Resolver interface {
+	URL(path string) string
+}
+
+type identityResolver struct{}
+
+func (identityResolver) URL(path string) string { return path }
+
+// Identity returns logical paths unchanged (used in development or when no manifest exists).
+var Identity Resolver = identityResolver{}
+
+// Manifest maps logical asset paths ("/static/js/app.js") to fingerprinted paths.
+type Manifest map[string]string
+
+type manifestResolver struct {
+	manifest Manifest
+	base     func(string) string
+}
+
+func (r manifestResolver) URL(path string) string {
+	if hashed, ok := r.manifest[path]; ok {
+		return r.base(hashed)
+	}
+
+	return r.base(path)
+}
+
+// NewManifestResolver creates a Resolver backed by manifest and optional CDN URL decorator base.
+func NewManifestResolver(manifest Manifest, base func(string) string) Resolver {
+	if base == nil {
+		base = func(s string) string { return s }
+	}
+
+	return manifestResolver{manifest: manifest, base: base}
+}
+
+// ParseManifest decodes a JSON asset manifest.
+func ParseManifest(raw []byte) (Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+
+	return m, nil
+}
+
+type resolverKey struct{}
+
+// WithResolver stores r on ctx for downstream template rendering.
+func WithResolver(ctx context.Context, r Resolver) context.Context {
+	if r == nil {
+		return ctx
+	}
+
+	return context.WithValue(ctx, resolverKey{}, r)
+}
+
+// Path resolves a logical static asset path against the resolver on ctx.
+func Path(ctx context.Context, path string) string {
+	if r, ok := ctx.Value(resolverKey{}).(Resolver); ok && r != nil {
+		return r.URL(path)
+	}
+
+	return path
+}

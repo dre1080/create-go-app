@@ -1,0 +1,95 @@
+package plugins
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/evanw/esbuild/pkg/api"
+)
+
+var charsetRuleRe = regexp.MustCompile(`(?i)@charset\s+["'][^"']+["']\s*;?\s*`)
+
+// Tailwind compiles assets/css/input.css via the local Tailwind CSS v4 CLI and resolves
+// @fontsource* ./files/*.woff2 references so esbuild hashes and tracks them.
+func Tailwind(ctx context.Context, rootDir string, prod bool) api.Plugin {
+	return api.Plugin{
+		Name: "app-tailwind-v4",
+		Setup: func(build api.PluginBuild) {
+			build.OnResolve(
+				api.OnResolveOptions{Filter: `^\./files/.+\.(woff2?|ttf|eot)$`},
+				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+					base := filepath.Base(args.Path)
+					patterns := []string{
+						filepath.Join(
+							rootDir, "node_modules", "@fontsource-variable", "*", "files", base,
+						),
+						filepath.Join(rootDir, "node_modules", "@fontsource", "*", "files", base),
+					}
+					for _, pattern := range patterns {
+						if matches, err := filepath.Glob(pattern); err == nil && len(matches) > 0 {
+							return api.OnResolveResult{Path: matches[0]}, nil
+						}
+					}
+
+					local := filepath.Join(args.ResolveDir, args.Path)
+					if _, err := os.Stat(local); err == nil {
+						return api.OnResolveResult{Path: local}, nil
+					}
+
+					return api.OnResolveResult{}, nil
+				},
+			)
+
+			build.OnLoad(
+				api.OnLoadOptions{Filter: `assets[/\\]css[/\\]input\.css$`},
+				func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+					twBin := filepath.Join(rootDir, "node_modules", ".bin", "tailwindcss")
+
+					cliArgs := []string{"-i", args.Path, "-o", "-", "--silent"}
+					if prod {
+						cliArgs = append(cliArgs, "--minify")
+					}
+
+					cmd := exec.CommandContext(ctx, twBin, cliArgs...)
+					cmd.Dir = rootDir
+
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout = &stdout
+					cmd.Stderr = &stderr
+
+					if err := cmd.Run(); err != nil {
+						return api.OnLoadResult{
+							Errors: []api.Message{
+								{
+									Text: fmt.Sprintf(
+										"tailwindcss failed: %v: %s",
+										err,
+										strings.TrimSpace(stderr.String()),
+									),
+								},
+							},
+						}, nil
+					}
+
+					contents := charsetRuleRe.ReplaceAllString(stdout.String(), "")
+
+					return api.OnLoadResult{
+						Contents:   &contents,
+						Loader:     api.LoaderCSS,
+						ResolveDir: filepath.Dir(args.Path),
+						WatchDirs: []string{
+							filepath.Join(rootDir, "assets", "css"),
+							filepath.Join(rootDir, "ui"),
+						},
+					}, nil
+				},
+			)
+		},
+	}
+}

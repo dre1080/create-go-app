@@ -1,0 +1,22 @@
+[env]
+_.file = ".env"
+TESTCONTAINERS_REUSE_ENABLE = true
+TESTCONTAINERS_PULL_POLICY = "missing"
+TESTCONTAINERS_SESSION_ID = "[[.AppSlug]]-dev"
+RYUK_RECONNECTION_TIMEOUT = "10m"
+
+[tools]
+go = "1.27"
+bun = "latest"
+golangci-lint = "latest"
+gotestsum = "latest"
+"go:github.com/air-verse/air" = "latest"
+"go:github.com/a-h/templ/cmd/templ" = "latest"
+"go:github.com/sqlc-dev/sqlc/cmd/sqlc" = "latest"
+"go:github.com/pressly/goose/v3/cmd/goose" = "latest"
+"go:go.uber.org/nilaway/cmd/nilaway" = "v0.0.0-20260803001828-dc48a6814e08"
+"go:golang.org/x/vuln/cmd/govulncheck" = "latest"
+[[- if .WithKamal]]
+ruby = "4"
+"gem:kamal" = "latest"
+[[- end]]

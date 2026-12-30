@@ -1,0 +1,298 @@
+package admin
+
+import (
+[[- if .WithAccountLifecycle]]
+	"errors"
+[[- end]]
+[[- if .WithJobs]]
+	"log/slog"
+[[- end]]
+	"net/http"
+	"strings"
+
+[[if or .WithTenantRLS .WithAccountLifecycle]]	"github.com/jackc/pgx/v5"
+[[end]][[if .WithAccountLifecycle]]	"github.com/jackc/pgx/v5/pgtype"
+[[end]]	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/database"
+[[- if .WithAccountLifecycle]]
+	"[[.ModulePath]]/internal/flash"
+[[- end]]
+	"[[.ModulePath]]/internal/handlers/web"
+[[- if .WithAccountLifecycle]]
+	"[[.ModulePath]]/internal/ids"
+[[- end]]
+[[- if .WithJobs]]
+	"[[.ModulePath]]/internal/jobs"
+[[- end]]
+	"[[.ModulePath]]/internal/middleware"
+	"[[.ModulePath]]/internal/rbac"
+	pages "[[.ModulePath]]/ui/pages/admin"
+)
+
+// Handler serves the staff/admin console under /admin.
+type Handler struct {
+	deps *web.Deps
+}
+
+// New constructs an admin Handler.
+func New(deps *web.Deps) *Handler { return &Handler{deps: deps} }
+
+// RegisterRoutes mounts Casbin-protected /admin routes (and RiverUI when jobs enabled).
+func (h *Handler) RegisterRoutes(g *echo.Group) {
+	adm := g.Group("/admin", middleware.RequirePolicy(rbac.ObjAdminConsole, rbac.ActRead))
+	adm.GET("", h.Index)
+	adm.GET("/users", h.Users)
+[[- if .WithAccountLifecycle]]
+	adm.POST(
+		"/users/:id/delete",
+		h.DeleteUser,
+		middleware.RequirePolicy(rbac.ObjAdminUsers, rbac.ActManage),
+	)
+	adm.POST(
+		"/users/:id/restore",
+		h.RestoreUser,
+		middleware.RequirePolicy(rbac.ObjAdminUsers, rbac.ActManage),
+	)
+[[- end]]
+[[- if .WithJobs]]
+
+	if h.deps.Jobs != nil {
+		uiHandler, err := jobs.NewUIHandler(h.deps.Jobs, "/admin/system/jobs", slog.Default())
+		if err == nil {
+			sysGroup := adm.Group(
+				"/system",
+				middleware.RequirePolicy(rbac.ObjSystemJobs, rbac.ActRead),
+			)
+			sysGroup.Any("/jobs", echo.WrapHandler(uiHandler))
+			sysGroup.Any("/jobs/*", echo.WrapHandler(uiHandler))
+		} else {
+			slog.Error("mount RiverUI failed", "error", err)
+		}
+	}
+[[- end]]
+}
+
+// Index renders the admin KPI overview.
+func (h *Handler) Index(c *echo.Context) error {
+	ctx := c.Request().Context()
+[[- if .WithTenantRLS]]
+	user, _ := middleware.GetUser(c)
+
+	var totalUsers int64
+
+	err := h.deps.TenantDB.WithAdminBypassTx(
+		ctx,
+		user.ID,
+		func(q *database.Queries, _ pgx.Tx) error {
+			var qErr error
+			totalUsers, qErr = q.CountUsers(ctx)
+
+			return qErr
+		},
+	)
+[[- else]]
+
+	totalUsers, err := h.deps.Users.CountUsers(ctx)
+[[- end]]
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to load admin metrics.")
+	}
+
+	return web.Render(c, pages.Index(totalUsers))
+}
+
+// Users lists accounts filtered by optional query parameter q.
+func (h *Handler) Users(c *echo.Context) error {
+	ctx := c.Request().Context()
+	search := strings.TrimSpace(c.QueryParam("q"))
+[[- if .WithAccountLifecycle]]
+	includeDeleted := c.QueryParam("show") == "deleted"
+	params := database.ListUsersIncludingDeletedParams{
+		IncludeDeleted: includeDeleted,
+		Search:         search,
+		ResultLimit:    50,
+		ResultOffset:   0,
+	}
+[[- else]]
+	params := database.ListUsersParams{
+		Search:       search,
+		ResultLimit:  50,
+		ResultOffset: 0,
+	}
+[[- end]]
+[[- if .WithTenantRLS]]
+	user, _ := middleware.GetUser(c)
+
+	var rows []database.Users
+
+	err := h.deps.TenantDB.WithAdminBypassTx(
+		ctx,
+		user.ID,
+		func(q *database.Queries, _ pgx.Tx) error {
+			var qErr error
+[[if .WithAccountLifecycle]]			rows, qErr = q.ListUsersIncludingDeleted(ctx, params)
+[[else]]			rows, qErr = q.ListUsers(ctx, params)
+[[end]]
+			return qErr
+		},
+	)
+[[- else]]
+[[if .WithAccountLifecycle]]
+	rows, err := h.deps.Users.ListUsersIncludingDeleted(ctx, params)
+[[else]]
+	rows, err := h.deps.Users.ListUsers(ctx, params)
+[[end]]
+[[- end]]
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to load users.")
+	}
+
+	items := make([]pages.UserRow, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, pages.UserRow{
+			ID:         r.ID,
+			Email:      r.Email,
+			FullName:   r.FullName,
+			Role:       r.Role,
+			Status:     r.Status,
+[[- if .WithAccountLifecycle]]
+			Deleted:    r.DeletedAt.Valid,
+			Anonymized: strings.HasSuffix(r.Email, "@deleted.invalid"),
+[[- end]]
+		})
+	}
+
+	return web.Render(c, pages.Users(search, [[if .WithAccountLifecycle]]includeDeleted, [[end]]items))
+}
+[[- if .WithAccountLifecycle]]
+
+// DeleteUser soft-deletes a non-super-admin account and revokes all active sessions.
+func (h *Handler) DeleteUser(c *echo.Context) error {
+	targetID, err := ids.Parse(c.Param("id"), ids.PrefixUser)
+	if err != nil {
+		flash.SetError(c, "Invalid user identifier.")
+		return c.Redirect(http.StatusSeeOther, "/admin/users")
+	}
+
+	actor, _ := middleware.GetUser(c)
+	ctx := c.Request().Context()
+
+	run := func(q *database.Queries) error {
+		deleted, qErr := q.SoftDeleteUser(ctx, targetID)
+		if qErr != nil {
+			return qErr
+		}
+
+		if sErr := q.DeleteUserSessions(ctx, deleted.ID); sErr != nil {
+			return sErr
+		}
+
+		if auditID, idErr := ids.NewAuditLog(); idErr == nil {
+			_, _ = q.CreateAuditLog(ctx, database.CreateAuditLogParams{
+				ID:         auditID,
+				ActorID:    pgtype.Text{String: actor.ID, Valid: actor.ID != ""},
+				Action:     "admin.user_soft_deleted",
+				TargetType: "user",
+				TargetID:   deleted.ID,
+				IPAddress:  c.RealIP(),
+				Metadata:   []byte(`{}`),
+			})
+		}
+
+		return nil
+	}
+[[- if .WithTenantRLS]]
+
+	err = h.deps.TenantDB.WithAdminBypassTx(
+		ctx,
+		actor.ID,
+		func(q *database.Queries, _ pgx.Tx) error {
+			return run(q)
+		},
+	)
+[[- else]]
+
+	err = database.WithTx(ctx, h.deps.Pool, func(q *database.Queries, _ pgx.Tx) error {
+		return run(q)
+	})
+[[- end]]
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			flash.SetError(c, "User not found, already deleted, or protected super_admin account.")
+		} else {
+			flash.SetError(c, "Failed to soft-delete user.")
+		}
+
+		return c.Redirect(http.StatusSeeOther, "/admin/users")
+	}
+
+	flash.SetSuccess(c, "User soft-deleted and signed out of all sessions.")
+
+	return c.Redirect(http.StatusSeeOther, "/admin/users")
+}
+
+// RestoreUser restores a non-anonymized soft-deleted user when their email is still free.
+func (h *Handler) RestoreUser(c *echo.Context) error {
+	targetID, err := ids.Parse(c.Param("id"), ids.PrefixUser)
+	if err != nil {
+		flash.SetError(c, "Invalid user identifier.")
+		return c.Redirect(http.StatusSeeOther, "/admin/users?show=deleted")
+	}
+
+	actor, _ := middleware.GetUser(c)
+	ctx := c.Request().Context()
+
+	run := func(q *database.Queries) error {
+		restored, qErr := q.RestoreSoftDeletedUser(ctx, targetID)
+		if qErr != nil {
+			return qErr
+		}
+
+		if auditID, idErr := ids.NewAuditLog(); idErr == nil {
+			_, _ = q.CreateAuditLog(ctx, database.CreateAuditLogParams{
+				ID:         auditID,
+				ActorID:    pgtype.Text{String: actor.ID, Valid: actor.ID != ""},
+				Action:     "admin.user_restored",
+				TargetType: "user",
+				TargetID:   restored.ID,
+				IPAddress:  c.RealIP(),
+				Metadata:   []byte(`{}`),
+			})
+		}
+
+		return nil
+	}
+[[- if .WithTenantRLS]]
+
+	err = h.deps.TenantDB.WithAdminBypassTx(
+		ctx,
+		actor.ID,
+		func(q *database.Queries, _ pgx.Tx) error {
+			return run(q)
+		},
+	)
+[[- else]]
+
+	err = database.WithTx(ctx, h.deps.Pool, func(q *database.Queries, _ pgx.Tx) error {
+		return run(q)
+	})
+[[- end]]
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			flash.SetError(c, "User cannot be restored (not deleted or permanently anonymized).")
+		} else {
+			flash.SetError(
+				c,
+				"Cannot restore user — email address may already belong to an active account.",
+			)
+		}
+
+		return c.Redirect(http.StatusSeeOther, "/admin/users?show=deleted")
+	}
+
+	flash.SetSuccess(c, "User account restored.")
+
+	return c.Redirect(http.StatusSeeOther, "/admin/users?show=deleted")
+}
+[[- end]]

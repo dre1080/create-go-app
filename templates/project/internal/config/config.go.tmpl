@@ -1,0 +1,235 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/caarlos0/env/v11"
+	"github.com/joho/godotenv"
+)
+
+const (
+	defaultSessionKey  = "development-secret-key-must-be-32-bytes!"
+	defaultDatabaseURL = "postgres://postgres:postgres@localhost:5432/[[.DBName]]_dev?sslmode=disable"
+)
+
+var allowedEnvs = []string{"development", "test", "staging", "production"}
+
+// Config holds all strictly typed runtime settings parsed from environment variables.
+type Config struct {
+	Env            string `env:"APP_ENV"             envDefault:"production"`
+	Port           int    `env:"PORT"                envDefault:"[[.Port]]"`
+	BaseURL        string `env:"BASE_URL"            envDefault:"http://localhost:[[.Port]]"`
+	DatabaseURL    string `env:"DATABASE_URL"        envDefault:"postgres://postgres:postgres@localhost:5432/[[.DBName]]_dev?sslmode=disable"`
+	SessionKey     string `env:"SESSION_SECRET_KEY"  envDefault:"development-secret-key-must-be-32-bytes!"`
+	AssetsCDNURL   string `env:"ASSETS_CDN_URL"`
+	ManifestFile   string `env:"ASSET_MANIFEST_FILE" envDefault:"manifest.json"`
+	MaxUploadBytes int64  `env:"MAX_UPLOAD_BYTES"    envDefault:"12582912"`
+	NoColor        bool   `env:"NO_COLOR"            envDefault:"false"`
+	SkipContainers bool   `env:"SKIP_CONTAINERS"     envDefault:"false"`
+
+	SessionIdleTimeout        time.Duration `env:"SESSION_IDLE_TIMEOUT"        envDefault:"30m"`
+	SessionAbsoluteTimeout    time.Duration `env:"SESSION_ABSOLUTE_TIMEOUT"    envDefault:"8h"`
+	SessionPrivilegedTimeout  time.Duration `env:"SESSION_PRIVILEGED_TIMEOUT"  envDefault:"12h"`
+	SessionRememberedIdle     time.Duration `env:"SESSION_REMEMBERED_IDLE"     envDefault:"168h"`
+	SessionRememberedAbsolute time.Duration `env:"SESSION_REMEMBERED_ABSOLUTE" envDefault:"720h"`
+[[- if .WithAuth]]
+	PasswordResetTTL          time.Duration `env:"PASSWORD_RESET_TTL"          envDefault:"1h"`
+[[- end]]
+[[- if .WithAccountLifecycle]]
+	AccountGracePeriod        time.Duration `env:"ACCOUNT_GRACE_PERIOD"        envDefault:"720h"`
+[[- end]]
+[[- if .WithAuth]]
+
+	SuperAdmin struct {
+		Email    string `env:"SUPER_ADMIN_EMAIL"`
+		Name     string `env:"SUPER_ADMIN_NAME"     envDefault:"Super Admin"`
+		Password string `env:"SUPER_ADMIN_PASSWORD"`
+	}
+[[- end]]
+[[- if .WithSentry]]
+
+	SentryDSN              string  `env:"SENTRY_DSN"`
+	SentryTracesSampleRate float64 `env:"SENTRY_TRACES_SAMPLE_RATE" envDefault:"0.1"`
+[[- end]]
+[[- if .WithEmail]]
+
+	Email struct {
+		APIKey        string `env:"EMAIL_API_KEY"`
+		SMTPHost      string `env:"SMTP_HOST"        envDefault:"localhost"`
+		SMTPPort      int    `env:"SMTP_PORT"        envDefault:"1025"`
+		MailpitWebURL string `env:"MAILPIT_WEB_URL"  envDefault:"http://localhost:8025"`
+		FromEmail     string `env:"EMAIL_FROM_EMAIL" envDefault:"noreply@[[.Domain]]"`
+		FromName      string `env:"EMAIL_FROM_NAME"  envDefault:"[[.Name]]"`
+	}
+[[- end]]
+[[- if .WithS3]]
+
+	Storage struct {
+		Backend         string `env:"STORAGE_BACKEND"     envDefault:"s3"`
+		Endpoint        string `env:"S3_ENDPOINT"`
+		Region          string `env:"S3_REGION"           envDefault:"auto"`
+		Bucket          string `env:"S3_BUCKET"           envDefault:"[[.AppSlug]]-assets"`
+		AccessKeyID     string `env:"S3_ACCESS_KEY_ID"`
+		SecretAccess    string `env:"S3_SECRET_ACCESS_KEY"`
+		PublicURL       string `env:"S3_PUBLIC_URL"`
+		MinioConsoleURL string `env:"MINIO_CONSOLE_URL"   envDefault:"http://localhost:9001"`
+		ForcePathStyle  bool   `env:"S3_FORCE_PATH_STYLE" envDefault:"false"`
+	}
+[[- end]]
+[[- if .WithTurnstile]]
+
+	Turnstile struct {
+		SiteKey   string `env:"TURNSTILE_SITE_KEY"   envDefault:"1x00000000000000000000AA"`
+		SecretKey string `env:"TURNSTILE_SECRET_KEY" envDefault:"1x0000000000000000000000000000000AA"`
+	}
+[[- end]]
+[[- if .WithOAuth]]
+
+	OAuth struct {
+		GoogleClientID        string `env:"GOOGLE_CLIENT_ID"`
+		GoogleClientSecret    string `env:"GOOGLE_CLIENT_SECRET"`
+		GitHubClientID        string `env:"GITHUB_CLIENT_ID"`
+		GitHubClientSecret    string `env:"GITHUB_CLIENT_SECRET"`
+		MicrosoftClientID     string `env:"MICROSOFT_CLIENT_ID"`
+		MicrosoftClientSecret string `env:"MICROSOFT_CLIENT_SECRET"`
+	}
+[[- end]]
+}
+
+// Load parses environment variables into a validated Config.
+func Load() (Config, error) {
+	if strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) != "production" {
+		_ = godotenv.Load()
+	}
+
+	envExplicit := strings.TrimSpace(os.Getenv("APP_ENV")) != ""
+
+	cfg, err := env.ParseAs[Config]()
+	if err != nil {
+		return Config{}, fmt.Errorf("parse config: %w", err)
+	}
+
+	cfg.Env = strings.ToLower(strings.TrimSpace(cfg.Env))
+	if err := cfg.Validate(); err != nil {
+		if !envExplicit && cfg.Env == "production" {
+			return Config{}, fmt.Errorf(
+				"validate config (APP_ENV unset, defaulted to production; set APP_ENV=development in .env or run `make dev`): %w",
+				err,
+			)
+		}
+
+		return Config{}, fmt.Errorf("validate config: %w", err)
+	}
+
+	return cfg, nil
+}
+
+// Validate enforces fail-closed security invariants for staging and production.
+func (c Config) Validate() error {
+	var errs []error
+	if !slices.Contains(allowedEnvs, c.Env) {
+		errs = append(errs, fmt.Errorf("invalid APP_ENV %q (allowed: %v)", c.Env, allowedEnvs))
+	}
+
+	if c.Port <= 0 || c.Port > 65535 {
+		errs = append(errs, fmt.Errorf("invalid PORT %d", c.Port))
+	}
+
+	if c.MaxUploadBytes <= 0 {
+		errs = append(
+			errs,
+			fmt.Errorf("MAX_UPLOAD_BYTES must be positive, got %d", c.MaxUploadBytes),
+		)
+	}
+
+	if c.IsProductionLike() {
+		if len(c.SessionKey) < 32 || c.SessionKey == defaultSessionKey {
+			errs = append(errs, errors.New("SESSION_SECRET_KEY must be >=32 bytes and non-default"))
+		}
+
+		if c.DatabaseURL == "" || c.DatabaseURL == defaultDatabaseURL {
+			errs = append(errs, errors.New("DATABASE_URL must be explicitly set"))
+		}
+
+		if !isPublicHTTPSURL(c.BaseURL) {
+			errs = append(errs, errors.New("BASE_URL must be a public HTTPS URL"))
+		}
+
+		if c.AssetsCDNURL != "" && !isPublicHTTPSOrigin(c.AssetsCDNURL) {
+			errs = append(errs, errors.New("ASSETS_CDN_URL must be a public HTTPS origin"))
+		}
+[[- if .WithS3]]
+
+		if c.Storage.Endpoint == "" || c.Storage.AccessKeyID == "" ||
+			c.Storage.SecretAccess == "" || c.Storage.Bucket == "" {
+			errs = append(
+				errs,
+				errors.New(
+					"S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, and S3_BUCKET are required",
+				),
+			)
+		}
+[[- end]]
+[[- if .WithTurnstile]]
+
+		if c.Turnstile.SiteKey == "" || c.Turnstile.SiteKey == "1x00000000000000000000AA" ||
+			c.Turnstile.SecretKey == "" ||
+			c.Turnstile.SecretKey == "1x0000000000000000000000000000000AA" {
+			errs = append(
+				errs,
+				errors.New("real TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required"),
+			)
+		}
+[[- end]]
+	}
+
+	return errors.Join(errs...)
+}
+
+// IsProductionLike reports whether the environment enforces staging/production controls.
+func (c Config) IsProductionLike() bool { return c.Env == "production" || c.Env == "staging" }
+
+// IsDevelopment reports whether the server is running in local development mode.
+func (c Config) IsDevelopment() bool { return c.Env == "development" }
+
+// AssetURL resolves a compiled static path against AssetsCDNURL when set.
+func (c Config) AssetURL(path string) string {
+	cdn := strings.TrimRight(strings.TrimSpace(c.AssetsCDNURL), "/")
+	if cdn == "" {
+		return path
+	}
+
+	return cdn + "/" + strings.TrimLeft(path, "/")
+}
+
+func isPublicHTTPSURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return false
+	}
+
+	host := strings.ToLower(u.Hostname())
+
+	return host != "localhost" && host != "127.0.0.1" && host != "::1"
+}
+
+func isPublicHTTPSOrigin(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+
+	host := strings.ToLower(u.Hostname())
+
+	return host != "localhost" && host != "127.0.0.1" && host != "::1"
+}

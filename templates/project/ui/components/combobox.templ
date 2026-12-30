@@ -1,0 +1,226 @@
+package components
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"strings"
+)
+
+type SelectOption struct {
+	Value      string
+	Label      string
+	SearchText string
+	Group      string
+}
+
+type ComboboxProps struct {
+	ID                string
+	Name              string
+	Label             string
+	Value             string
+	Placeholder       string
+	SearchPlaceholder string
+	ErrorText         string
+	Options           []SelectOption
+	Required          bool
+}
+
+func comboboxSignalPrefix(id, name string) string {
+	raw := strings.TrimSpace(id)
+	if raw == "" {
+		raw = strings.TrimSpace(name)
+	}
+
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+
+	if b.Len() == 0 {
+		return "combo"
+	}
+
+	return b.String()
+}
+
+func comboboxFieldID(id, name string) string {
+	if strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+
+	if strings.TrimSpace(name) != "" {
+		return "combobox-" + strings.ReplaceAll(strings.TrimSpace(name), "_", "-")
+	}
+
+	return "combobox"
+}
+
+func comboboxInitialLabel(value string, opts []SelectOption) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+
+	for _, opt := range opts {
+		if strings.EqualFold(opt.Value, trimmed) {
+			return opt.Label
+		}
+	}
+
+	return trimmed
+}
+
+func comboboxSearchPlaceholder(p ComboboxProps) string {
+	if strings.TrimSpace(p.SearchPlaceholder) != "" {
+		return strings.TrimSpace(p.SearchPlaceholder)
+	}
+
+	if strings.TrimSpace(p.Placeholder) != "" {
+		return strings.TrimSpace(p.Placeholder)
+	}
+
+	return "Search..."
+}
+
+func comboboxTriggerPlaceholder(p ComboboxProps) string {
+	if strings.TrimSpace(p.Placeholder) != "" {
+		return strings.TrimSpace(p.Placeholder)
+	}
+
+	return "Select an option..."
+}
+
+func comboboxSignalsJSON(prefix, value, label string) string {
+	raw, err := json.Marshal(map[string]any{
+		"_" + prefix + "Open":  false,
+		"_" + prefix + "Q":     "",
+		"_" + prefix + "Val":   value,
+		"_" + prefix + "Label": label,
+	})
+	if err != nil {
+		return "{}"
+	}
+
+	return string(raw)
+}
+
+func comboboxSearchKey(opt SelectOption) string {
+	if strings.TrimSpace(opt.SearchText) != "" {
+		return strings.ToLower(opt.Label + " " + opt.Value + " " + opt.SearchText)
+	}
+
+	return strings.ToLower(opt.Label + " " + opt.Value)
+}
+
+templ Combobox(p ComboboxProps) {
+	{{
+		fieldID := comboboxFieldID(p.ID, p.Name)
+		searchID := fieldID + "-search"
+		listID := fieldID + "-listbox"
+		sig := comboboxSignalPrefix(p.ID, p.Name)
+		openSig := "_" + sig + "Open"
+		qSig := "_" + sig + "Q"
+		valSig := "_" + sig + "Val"
+		lblSig := "_" + sig + "Label"
+		initLabel := comboboxInitialLabel(p.Value, p.Options)
+		triggerPlaceholder := comboboxTriggerPlaceholder(p)
+		searchPlaceholder := comboboxSearchPlaceholder(p)
+		displayLabel := initLabel
+		if displayLabel == "" {
+			displayLabel = triggerPlaceholder
+		}
+		closeExpr := fmt.Sprintf("$%s = false; $%s = ''", openSig, qSig)
+		toggleExpr := fmt.Sprintf(
+			"$%s = !$%s; $%s = ''; if ($%s) { setTimeout(() => document.getElementById(%q)?.focus(), 0) }",
+			openSig, openSig, qSig, openSig, searchID,
+		)
+	}}
+	<fieldset
+		class="relative fieldset w-full space-y-1.5"
+		data-signals={ comboboxSignalsJSON(sig, p.Value, initLabel) }
+		data-on:click__outside={ closeExpr }
+		data-on:keydown__window={ fmt.Sprintf("if (evt.key === 'Escape') { %s }", closeExpr) }
+	>
+		if p.Label != "" {
+			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
+				<label for={ fieldID }>{ p.Label }</label>
+				if p.Required {
+					<span class="ml-0.5 text-error">*</span>
+				}
+			</legend>
+		}
+		<input type="hidden" name={ p.Name } value={ p.Value } data-attr:value={ "$" + valSig }/>
+		<button
+			id={ fieldID }
+			type="button"
+			role="combobox"
+			aria-haspopup="listbox"
+			aria-controls={ listID }
+			data-attr:aria-expanded={ "$" + openSig + " ? 'true' : 'false'" }
+			data-on:click={ toggleExpr }
+			class={ "flex w-full cursor-pointer items-center justify-between gap-2 field-surface px-3.5 py-2.5 text-left text-sm text-base-content " + map[bool]string{true: "border-error", false: ""}[p.ErrorText != ""] }
+		>
+			<span
+				class="truncate"
+				data-class:opacity-45={ fmt.Sprintf("$%s === ''", lblSig) }
+				data-text={ fmt.Sprintf("$%s || %q", lblSig, triggerPlaceholder) }
+			>{ displayLabel }</span>
+			@IconArrowDown01("size-4 shrink-0 text-base-content/50")
+		</button>
+		<div
+			data-show={ "$" + openSig }
+			style="display: none;"
+			class="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden dropdown-surface"
+		>
+			<div class="border-b border-base-300 bg-base-100 p-2">
+				<input
+					id={ searchID }
+					type="search"
+					autocomplete="off"
+					data-bind={ qSig }
+					placeholder={ searchPlaceholder }
+					class="input w-full rounded-lg border-base-300 bg-base-200 text-xs text-base-content input-sm placeholder:text-base-content/40"
+				/>
+			</div>
+			<ul
+				id={ listID }
+				role="listbox"
+				class="max-h-64 divide-y divide-base-300/60 overflow-y-auto p-1.5"
+			>
+				for i, opt := range p.Options {
+					if opt.Group != "" && (i == 0 || p.Options[i-1].Group != opt.Group) {
+						if i == 0 {
+							<li
+								role="presentation"
+								data-show={ fmt.Sprintf("$%s.trim() === ''", qSig) }
+								class="rounded-md bg-base-300/60 px-3 py-1.5 text-[11px] font-bold tracking-wider text-base-content uppercase"
+							>{ opt.Group }</li>
+						} else {
+							<li
+								role="presentation"
+								data-show={ fmt.Sprintf("$%s.trim() === ''", qSig) }
+								class="mt-1 rounded-md bg-base-100 px-3 py-1.5 text-[11px] font-bold tracking-wider text-base-content/60 uppercase"
+							>{ opt.Group }</li>
+						}
+					}
+					<li
+						role="option"
+						aria-selected={ map[bool]string{true: "true", false: "false"}[strings.EqualFold(opt.Value, p.Value)] }
+						data-attr:aria-selected={ fmt.Sprintf("$%s === %q ? 'true' : 'false'", valSig, opt.Value) }
+						data-show={ fmt.Sprintf("$%s.trim() === '' || %q.includes($%s.trim().toLowerCase())", qSig, comboboxSearchKey(opt), qSig) }
+						data-on:click={ fmt.Sprintf("$%s = %q; $%s = %q; $%s = ''; $%s = false", valSig, opt.Value, lblSig, opt.Label, qSig, openSig) }
+						class="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium text-base-content/85 hover:bg-base-300/50 aria-selected:bg-base-300 aria-selected:font-semibold aria-selected:text-base-content"
+					>
+						<span class="truncate">{ opt.Label }</span>
+						<span data-show={ fmt.Sprintf("$%s === %q", valSig, opt.Value) } style="display: none;">
+							@IconTick02("size-4 shrink-0 text-base-content")
+						</span>
+					</li>
+				}
+			</ul>
+		</div>
+		@FieldError(p.ErrorText)
+	</fieldset>
+}

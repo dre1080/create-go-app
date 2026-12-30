@@ -1,0 +1,70 @@
+@view-transition {
+  navigation: auto;
+}
+
+@layer components {
+  .feedback-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-4px);
+    transition:
+      grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease-out,
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      visibility 220ms allow-discrete;
+
+    & > .feedback-collapse-inner {
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    &[data-open="true"],
+    &.is-open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+
+      @starting-style {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transform: translateY(-4px);
+      }
+    }
+  }
+
+  .feedback-enter {
+    opacity: 1;
+    transform: translateY(0);
+    transition:
+      opacity 200ms ease-out,
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  .strength-bar-fill {
+    transition:
+      width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 200ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+
+  .feedback-collapse,
+  .feedback-enter,
+  .strength-bar-fill {
+    transition: none !important;
+  }
+}

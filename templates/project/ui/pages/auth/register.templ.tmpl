@@ -1,0 +1,85 @@
+package auth
+
+import (
+	"[[.ModulePath]]/internal/validator"
+	"[[.ModulePath]]/ui/components"
+	"[[.ModulePath]]/ui/layouts"
+)
+
+type RegisterValues struct {
+	FullName string
+	Email    string
+	Phone    string
+	Country  string
+}
+
+templ Register(vals RegisterValues, errs *validator.ValidationResult) {
+	@layouts.App("Create account") {
+		<div class="mx-auto max-w-md py-4">
+			<div class="space-y-6 card-surface-primary p-8">
+				<div class="space-y-2">
+					@components.BrandMark("size-8 text-base-content")
+					<h1 class="font-display text-2xl font-bold text-base-content">Create account</h1>
+					<p class="text-sm text-base-content/70">Get started with [[.Name]].</p>
+				</div>
+				if errs != nil && errs.Summary != "" {
+					@components.Alert("error", errs.Summary)
+				}
+				<form method="POST" action="/register" class="space-y-4">
+					@components.TextInput(components.TextInputProps{
+						ID:           "register-name",
+						Name:         "full_name",
+						Label:        "Full name",
+						Value:        vals.FullName,
+						Placeholder:  "Jane Doe",
+						Autocomplete: "name",
+						Error:        errs.Field("full_name"),
+						Required:     true,
+					})
+					@components.EmailInput(components.EmailInputProps{
+						ID:          "register-email",
+						Name:        "email",
+						Label:       "Email address",
+						Value:       vals.Email,
+						Error:       errs.Field("email"),
+						Required:    true,
+						ValidateURL: "/validate/email",
+						FeedbackID:  "register-email-feedback",
+					})
+					@components.PhoneInput(components.PhoneInputProps{
+						Name:           "phone",
+						Label:          "Phone number (optional)",
+						Value:          vals.Phone,
+						Error:          errs.Field("phone"),
+						DefaultCountry: vals.Country,
+					})
+					@components.CountrySelect(components.CountrySelectProps{
+						ID:       "register-country",
+						Name:     "country",
+						Label:    "Country",
+						Selected: vals.Country,
+						Error:    errs.Field("country"),
+					})
+					@components.PasswordInput(components.PasswordInputProps{
+						ID:           "register-password",
+						Name:         "password",
+						Label:        "Password",
+						Autocomplete: "new-password",
+						ShowStrength: true,
+						ValidateURL:  "/validate/password",
+						FeedbackID:   "register-password-strength",
+						Error:        errs.Field("password"),
+						Required:     true,
+					})
+					@components.SubmitButton(components.SubmitButtonProps{
+						Label:     "Create account",
+						BusyLabel: "Creating account...",
+					})
+				</form>
+				<p class="text-center text-xs text-base-content/70">
+					Already have an account? <a href="/login" class="font-semibold text-base-content underline underline-offset-2 hover:opacity-80">Sign in</a>
+				</p>
+			</div>
+		</div>
+	}
+}

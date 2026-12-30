@@ -1,0 +1,392 @@
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	json "encoding/json/v2"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/config"
+	"[[.ModulePath]]/internal/ids"
+)
+
+const (
+	StateLocalKey         = "[[.PkgName]].session.state"
+	lastSeenSlideInterval = 5 * time.Minute
+)
+
+// Identity carries the verified server-side user reference, revocation version, and MFA state.
+type Identity struct {
+	UserID         string `json:"user_id"`
+	SessionVersion int64  `json:"session_version"`
+	MFAVerified    bool   `json:"mfa_verified"`
+}
+
+type identityRecord struct {
+	Identity
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	Remember   bool      `json:"remember"`
+	Privileged bool      `json:"privileged"`
+}
+
+type sessionPolicy struct {
+	idle            time.Duration
+	absolute        time.Duration
+	privileged      time.Duration
+	rememberedIdle  time.Duration
+	rememberedAbsol time.Duration
+}
+
+func (p sessionPolicy) expiresAt(r identityRecord) time.Time {
+	idle, absolute := p.idle, p.absolute
+	switch {
+	case r.Privileged:
+		absolute = p.privileged
+	case r.Remember:
+		idle, absolute = p.rememberedIdle, p.rememberedAbsol
+	}
+
+	idleEnd := r.LastSeenAt.Add(idle)
+	absEnd := r.CreatedAt.Add(absolute)
+	if idleEnd.Before(absEnd) {
+		return idleEnd
+	}
+
+	return absEnd
+}
+
+func (p sessionPolicy) isValid(r identityRecord, now time.Time) bool {
+	_, err := ids.Parse(r.UserID, ids.PrefixUser)
+
+	return err == nil && r.SessionVersion > 0 &&
+		!r.CreatedAt.IsZero() && !r.LastSeenAt.Before(r.CreatedAt) &&
+		!r.LastSeenAt.After(now) && (!r.Privileged || !r.Remember) &&
+		now.Before(p.expiresAt(r))
+}
+
+type requestState struct {
+	owner         *Manager
+	token         string
+	record        identityRecord
+	err           error
+	authenticated bool
+}
+
+// Manager enforces durable PostgreSQL-backed authentication sessions with OWASP lifetimes.
+type Manager struct {
+	tokens     TokenStorage
+	now        func() time.Time
+	cookieName string
+	secure     bool
+	policy     sessionPolicy
+}
+
+// New creates a session Manager backed by pool.
+func New(cfg config.Config, pool *pgxpool.Pool) (*Manager, error) {
+	if pool == nil {
+		return nil, errors.New("session pool is required")
+	}
+
+	secure := cfg.IsProductionLike()
+	cookieName := "[[.PkgName]]_session"
+	if secure {
+		cookieName = "__Host-session"
+	}
+
+	return &Manager{
+		tokens:     &postgresStorage{pool: pool, now: time.Now},
+		now:        time.Now,
+		cookieName: cookieName,
+		secure:     secure,
+		policy: sessionPolicy{
+			idle:            cfg.SessionIdleTimeout,
+			absolute:        cfg.SessionAbsoluteTimeout,
+			privileged:      cfg.SessionPrivilegedTimeout,
+			rememberedIdle:  cfg.SessionRememberedIdle,
+			rememberedAbsol: cfg.SessionRememberedAbsolute,
+		},
+	}, nil
+}
+
+// Middleware loads, validates, and throttles LastSeenAt updates for incoming requests.
+func (m *Manager) Middleware() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			realW := c.Response()
+			c.Response().Header().Add("Vary", echo.HeaderCookie)
+
+			state := &requestState{owner: m}
+			c.Set(StateLocalKey, state)
+
+			if ck, err := c.Cookie(m.cookieName); err == nil && ck.Value != "" {
+				c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+
+				if err := m.loadToken(c, state, ck.Value); err != nil {
+					return m.finish(c, realW, m.reject(c, err))
+				}
+			}
+
+			if state.authenticated {
+				c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+
+				now := m.now().UTC()
+				if now.Sub(state.record.LastSeenAt) >= lastSeenSlideInterval {
+					state.record.LastSeenAt = now
+					if err := m.persist(c, state, writeUpdate); err != nil {
+						return m.finish(c, realW, err)
+					}
+				}
+			}
+
+			err := next(c)
+			if state.err != nil {
+				return m.finish(c, realW, state.err)
+			}
+
+			return err
+		}
+	}
+}
+
+func (m *Manager) loadToken(c *echo.Context, state *requestState, token string) error {
+	raw, err := m.tokens.Get(c.Request().Context(), token)
+	if err != nil {
+		return err
+	}
+
+	if len(raw) == 0 {
+		expireCookie(c.Response(), m.cookieName, m.secure)
+		return nil
+	}
+
+	var rec identityRecord
+	if err := json.Unmarshal(raw, &rec); err != nil || !m.policy.isValid(rec, m.now()) {
+		_ = m.tokens.Delete(c.Request().Context(), token)
+		expireCookie(c.Response(), m.cookieName, m.secure)
+
+		return nil
+	}
+
+	state.token = token
+	state.record = rec
+	state.authenticated = true
+
+	return nil
+}
+
+// Establish rotates any prior token and persists a fresh authenticated session.
+func (m *Manager) Establish(
+	c *echo.Context,
+	userID string,
+	version int64,
+	remember, privileged, mfaVerified bool,
+) error {
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+
+	state, err := m.state(c)
+	if err != nil {
+		return err
+	}
+
+	if state.token != "" {
+		if err := m.tokens.Delete(c.Request().Context(), state.token); err != nil {
+			return m.reject(c, err)
+		}
+	}
+
+	tok, err := newToken()
+	if err != nil {
+		return m.reject(c, err)
+	}
+
+	now := m.now().UTC()
+	state.token = tok
+	state.record = identityRecord{
+		//nolint:modernize // Go requires explicit type for embedded struct literal.
+		Identity: Identity{
+			UserID:         strings.Clone(userID),
+			SessionVersion: version,
+			MFAVerified:    mfaVerified,
+		},
+		CreatedAt:  now,
+		LastSeenAt: now,
+		Remember:   remember && !privileged,
+		Privileged: privileged,
+	}
+
+	if err := m.persist(c, state, writeInsert); err != nil {
+		return err
+	}
+
+	state.authenticated = true
+
+	return nil
+}
+
+// Identity returns the current request's authenticated Identity if valid.
+func (m *Manager) Identity(c *echo.Context) (Identity, bool, error) {
+	state, err := m.state(c)
+	if err != nil || !state.authenticated {
+		return Identity{}, false, err
+	}
+
+	if !m.policy.isValid(state.record, m.now()) {
+		if err := m.Destroy(c); err != nil {
+			return Identity{}, false, err
+		}
+
+		return Identity{}, false, nil
+	}
+
+	return state.record.Identity, true, nil
+}
+
+// Destroy deletes server-side state and expires the browser session cookie.
+func (m *Manager) Destroy(c *echo.Context) error {
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+
+	state, err := m.state(c)
+	if err != nil {
+		return err
+	}
+
+	state.authenticated = false
+	state.record = identityRecord{}
+
+	if state.token != "" {
+		if err := m.tokens.Delete(c.Request().Context(), state.token); err != nil {
+			return m.reject(c, err)
+		}
+
+		state.token = ""
+	}
+
+	expireCookie(c.Response(), m.cookieName, m.secure)
+
+	return nil
+}
+
+func (m *Manager) persist(c *echo.Context, state *requestState, mode writeMode) error {
+	now := m.now()
+
+	deadline := m.policy.expiresAt(state.record)
+	ttl := deadline.Sub(now)
+	if ttl <= 0 {
+		return m.reject(c, errors.New("session expired"))
+	}
+
+	payload, err := json.Marshal(state.record)
+	if err != nil {
+		return m.reject(c, err)
+	}
+
+	ctx := context.WithValue(c.Request().Context(), writeModeKey{}, mode)
+	ctx = context.WithValue(ctx, writeExpirationKey{}, deadline)
+	ctx = context.WithValue(ctx, writeUserIDKey{}, state.record.UserID)
+
+	if err := m.tokens.Set(ctx, state.token, payload, ttl); err != nil {
+		return m.reject(c, err)
+	}
+
+	//nolint:gosec // Secure is environment-gated; HttpOnly and SameSiteLax are enforced.
+	cookie := &http.Cookie{
+		Name:     m.cookieName,
+		Value:    state.token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   m.secure,
+		SameSite: http.SameSiteLaxMode,
+	}
+	if state.record.Remember && !state.record.Privileged {
+		cookie.MaxAge = int(ttl.Seconds())
+		cookie.Expires = deadline
+	}
+
+	setCookieReplacing(c.Response(), cookie)
+
+	return nil
+}
+
+func (m *Manager) state(c *echo.Context) (*requestState, error) {
+	state, ok := c.Get(StateLocalKey).(*requestState)
+	if !ok || state.owner != m {
+		return nil, errors.New("session middleware is required")
+	}
+
+	return state, state.err
+}
+
+func (m *Manager) reject(c *echo.Context, err error) error {
+	if state, ok := c.Get(StateLocalKey).(*requestState); ok && state.owner == m {
+		state.err = err
+		state.authenticated = false
+		state.record = identityRecord{}
+	}
+
+	c.Response().Header().Del(echo.HeaderLocation)
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	expireCookie(c.Response(), m.cookieName, m.secure)
+	c.SetResponse(discardWriter{})
+
+	return err
+}
+
+func (m *Manager) finish(c *echo.Context, realW http.ResponseWriter, err error) error {
+	c.SetResponse(realW)
+
+	if handler := c.Echo().HTTPErrorHandler; handler != nil {
+		handler(c, err)
+	}
+
+	return nil
+}
+
+type discardWriter struct{}
+
+func (discardWriter) Header() http.Header         { return make(http.Header) }
+func (discardWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (discardWriter) WriteHeader(int)             {}
+
+func expireCookie(w http.ResponseWriter, name string, secure bool) {
+	//nolint:gosec // Secure is environment-gated; HttpOnly and SameSiteLax are enforced.
+	setCookieReplacing(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     "/",
+		Expires:  time.Unix(1, 0),
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func setCookieReplacing(w http.ResponseWriter, cookie *http.Cookie) {
+	values := w.Header().Values("Set-Cookie")
+	kept := make([]string, 0, len(values)+1)
+	for _, v := range values {
+		if !strings.HasPrefix(v, cookie.Name+"=") {
+			kept = append(kept, v)
+		}
+	}
+
+	kept = append(kept, cookie.String())
+	w.Header()["Set-Cookie"] = kept
+}
+
+func newToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+
+	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}

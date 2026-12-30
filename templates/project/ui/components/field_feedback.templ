@@ -1,0 +1,40 @@
+package components
+
+func feedbackOpenAttr(open bool) string {
+	if open {
+		return "true"
+	}
+
+	return "false"
+}
+
+templ FieldError(errMsg string) {
+	<div
+		aria-live="polite"
+		data-open={ feedbackOpenAttr(errMsg != "") }
+		class="feedback-collapse"
+	>
+		<div class="feedback-collapse-inner">
+			if errMsg != "" {
+				<p class="pt-0.5 text-xs font-medium text-error">{ errMsg }</p>
+			}
+		</div>
+	</div>
+}
+
+templ FieldValidationFeedback(id, errMsg string, isValid bool) {
+	<div
+		id={ id }
+		aria-live="polite"
+		data-open={ feedbackOpenAttr(errMsg != "" || isValid) }
+		class="feedback-collapse text-xs"
+	>
+		<div class="feedback-collapse-inner">
+			if errMsg != "" {
+				<p class="pt-0.5 font-medium text-error">{ errMsg }</p>
+			} else if isValid {
+				<p class="pt-0.5 font-medium text-success">Looks good.</p>
+			}
+		</div>
+	</div>
+}

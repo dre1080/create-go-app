@@ -1,0 +1,117 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/gabriel-vasile/mimetype"
+
+	"[[.ModulePath]]/internal/config"
+)
+
+var allowedContentTypes = map[string]bool{
+	"image/jpeg":      true,
+	"image/png":       true,
+	"image/webp":      true,
+	"application/pdf": true,
+	"text/csv":        true,
+}
+
+// Client wraps S3-compatible object storage (Cloudflare R2 / AWS S3 / MinIO).
+type Client struct {
+	s3     *s3.Client
+	bucket string
+}
+
+// New builds an S3/R2/MinIO Client from cfg.
+func New(ctx context.Context, cfg config.Config) (*Client, error) {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithRegion(cfg.Storage.Region),
+		awsconfig.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(
+				cfg.Storage.AccessKeyID,
+				cfg.Storage.SecretAccess,
+				"",
+			),
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load aws config: %w", err)
+	}
+
+	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		if cfg.Storage.Endpoint != "" {
+			o.BaseEndpoint = aws.String(cfg.Storage.Endpoint)
+		}
+
+		o.UsePathStyle = cfg.Storage.ForcePathStyle
+	})
+
+	return &Client{s3: s3Client, bucket: cfg.Storage.Bucket}, nil
+}
+
+// UploadObject sniffs MIME type against the closed allowlist and uploads key.
+func (c *Client) UploadObject(ctx context.Context, key string, data []byte) (string, error) {
+	detected := mimetype.Detect(data)
+
+	contentType := detected.String()
+	if !allowedContentTypes[contentType] {
+		return "", fmt.Errorf("disallowed upload content type %q", contentType)
+	}
+
+	_, err := c.s3.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(c.bucket),
+		Key:         aws.String(key),
+		Body:        bytes.NewReader(data),
+		ContentType: aws.String(contentType),
+	})
+	if err != nil {
+		return "", fmt.Errorf("put object %s: %w", key, err)
+	}
+
+	return contentType, nil
+}
+
+// DownloadObject fetches key and returns its bytes and content type.
+func (c *Client) DownloadObject(ctx context.Context, key string) ([]byte, string, error) {
+	out, err := c.s3.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("get object %s: %w", key, err)
+	}
+	defer func() { _ = out.Body.Close() }()
+
+	body, err := io.ReadAll(out.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("read object %s: %w", key, err)
+	}
+
+	ct := http.DetectContentType(body)
+	if out.ContentType != nil && *out.ContentType != "" {
+		ct = *out.ContentType
+	}
+
+	return body, ct, nil
+}
+
+// DeleteObject removes key from the configured bucket.
+func (c *Client) DeleteObject(ctx context.Context, key string) error {
+	_, err := c.s3.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return fmt.Errorf("delete object %s: %w", key, err)
+	}
+
+	return nil
+}

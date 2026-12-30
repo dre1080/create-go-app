@@ -1,0 +1,28 @@
+package sentry
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/getsentry/sentry-go"
+
+	"[[.ModulePath]]/internal/config"
+)
+
+// Init initializes Sentry SDK with default data collection (no deprecated SendDefaultPII).
+func Init(cfg config.Config) (func(), error) {
+	if cfg.SentryDSN == "" {
+		return func() {}, nil
+	}
+
+	err := sentry.Init(sentry.ClientOptions{
+		Dsn:              cfg.SentryDSN,
+		Environment:      cfg.Env,
+		TracesSampleRate: cfg.SentryTracesSampleRate,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init sentry: %w", err)
+	}
+
+	return func() { sentry.Flush(2 * time.Second) }, nil
+}

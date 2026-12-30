@@ -1,0 +1,110 @@
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  relative-path-mode: gomod
+
+output:
+  sort-order:
+    - linter
+    - severity
+    - file
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+    - gci
+    - golines
+  settings:
+    gofumpt:
+      module-path: github.com/dre1080/create-go-app
+      extra:
+        group-params: true
+        clothe-returns: true
+    goimports:
+      local-prefixes:
+        - github.com/dre1080/create-go-app
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/dre1080/create-go-app)
+      custom-order: true
+    golines:
+      max-len: 100
+      tab-len: 4
+      shorten-comments: false
+      reformat-tags: true
+      chain-split-dots: true
+  exclusions:
+    generated: strict
+    paths:
+      - ^templates/
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - exhaustive
+    - gochecksumtype
+    - gocritic
+    - gosec
+    - intrange
+    - misspell
+    - modernize
+    - noctx
+    - nolintlint
+    - sloglint
+    - staticcheck
+    - unconvert
+    - usestdlibvars
+    - wsl_v5
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - ST1003
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+      disabled-checks:
+        - commentedOutCode
+        - hugeParam
+        - ifElseChain
+        - importShadow
+        - rangeValCopy
+        - unnamedResult
+    govet:
+      enable:
+        - nilness
+    nolintlint:
+      allow-unused: false
+      require-explanation: true
+      require-specific: true
+    wsl_v5:
+      allow-first-in-block: true
+      allow-whole-block: true
+      branch-max-lines: 2
+      case-max-lines: 2
+      cuddle-max-statements: 2
+      default: default
+      disable:
+        - decl
+  exclusions:
+    generated: strict
+    paths:
+      - ^templates/
+    presets:
+      - comments
+      - std-error-handling
+      - common-false-positives
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec

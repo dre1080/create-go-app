@@ -1,0 +1,58 @@
+package home
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/handlers/web"
+	pages "[[.ModulePath]]/ui/pages/home"
+)
+
+// Handler serves public landing pages and health/readiness probes.
+type Handler struct {
+	deps *web.Deps
+}
+
+// New constructs a home Handler.
+func New(deps *web.Deps) *Handler {
+	return &Handler{deps: deps}
+}
+
+// RegisterRoutes mounts public home routes on g.
+func (h *Handler) RegisterRoutes(g *echo.Group) {
+	g.GET("/", h.Index)
+}
+
+// RegisterHealthRoutes mounts bare /up, /healthz, and /readyz endpoints.
+func (h *Handler) RegisterHealthRoutes(app *echo.Echo) {
+	okHandler := func(c *echo.Context) error {
+		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+	}
+	app.GET("/up", okHandler)
+	app.GET("/healthz", okHandler)
+	app.GET("/readyz", h.Ready)
+}
+
+// Index renders the application landing page.
+func (h *Handler) Index(c *echo.Context) error {
+	return web.Render(c, pages.Index())
+}
+
+// Ready probes PostgreSQL connectivity before reporting readiness.
+func (h *Handler) Ready(c *echo.Context) error {
+	if h == nil || h.deps == nil || h.deps.Pool == nil {
+		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
+	defer cancel()
+
+	if err := h.deps.Pool.Ping(ctx); err != nil {
+		return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "unready"})
+	}
+
+	return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
+}

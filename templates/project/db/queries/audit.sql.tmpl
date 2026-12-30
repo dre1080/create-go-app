@@ -1,0 +1,7 @@
+-- name: CreateAuditLog :one
+INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, ip_address, metadata)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING *;
+
+-- name: ListRecentAuditLogs :many
+SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT $1;

@@ -1,0 +1,143 @@
+-- name: CreateUser :one
+INSERT INTO users (id, email, full_name, phone_e164, country_iso2, password_hash, role, status)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'active')
+RETURNING *;
+
+-- name: GetUserByID :one
+SELECT * FROM users
+WHERE id = $1
+  AND deleted_at IS NULL
+[[- if .WithAccountLifecycle]]
+  AND deactivated_at IS NULL
+[[- end]]
+;
+
+-- name: GetUserByEmail :one
+SELECT * FROM users
+WHERE lower(email) = lower($1)
+  AND deleted_at IS NULL
+[[- if .WithAccountLifecycle]]
+  AND deactivated_at IS NULL
+[[- end]]
+;
+
+-- name: GetUserByEmailForAuth :one
+SELECT * FROM users
+WHERE lower(email) = lower($1)
+  AND deleted_at IS NULL;
+
+-- name: ListUsers :many
+SELECT * FROM users
+WHERE deleted_at IS NULL
+  AND (sqlc.arg(search)::text = '' OR lower(email) LIKE '%' || lower(sqlc.arg(search)::text) || '%' OR lower(full_name) LIKE '%' || lower(sqlc.arg(search)::text) || '%')
+ORDER BY created_at DESC
+LIMIT sqlc.arg(result_limit)::integer OFFSET sqlc.arg(result_offset)::integer;
+
+-- name: CountUsers :one
+SELECT COUNT(*) FROM users WHERE deleted_at IS NULL;
+
+-- name: UpdateUserRole :one
+UPDATE users
+SET role = $2, session_version = session_version + 1, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING *;
+
+-- name: UpdateUserPassword :exec
+UPDATE users
+SET password_hash = $2, session_version = session_version + 1, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL;
+[[- if .WithAccountLifecycle]]
+
+-- name: GetUserByIDIncludingDeactivated :one
+SELECT * FROM users
+WHERE id = $1
+  AND deleted_at IS NULL;
+
+-- name: GetUserByIDIncludingDeleted :one
+SELECT * FROM users
+WHERE id = $1;
+
+-- name: StartUserDeactivation :one
+UPDATE users
+SET deactivated_at = $2,
+    deactivation_purge_at = $3,
+    status = 'deactivated',
+    session_version = session_version + 1,
+    updated_at = NOW()
+WHERE id = $1
+  AND deleted_at IS NULL
+RETURNING *;
+
+-- name: RestoreDeactivatedUser :one
+UPDATE users
+SET deactivated_at = NULL,
+    deactivation_purge_at = NULL,
+    status = 'active',
+    updated_at = NOW()
+WHERE id = $1
+  AND deleted_at IS NULL
+RETURNING *;
+
+-- name: ListUsersDueForPermanentDeletion :many
+SELECT * FROM users
+WHERE deactivated_at IS NOT NULL
+  AND deleted_at IS NULL
+  AND deactivation_purge_at IS NOT NULL
+  AND deactivation_purge_at <= NOW()
+ORDER BY deactivation_purge_at ASC
+LIMIT $1;
+
+-- name: SoftDeleteAndAnonymizeUser :exec
+UPDATE users
+SET deleted_at = NOW(),
+    email = $2,
+    full_name = 'Deleted User',
+    phone_e164 = '',
+    country_iso2 = '',
+    avatar_url = '',
+    password_hash = '',
+[[- if .WithMFA]]
+    totp_secret = '',
+    totp_enabled = FALSE,
+[[- end]]
+    status = 'deleted',
+    session_version = session_version + 1,
+    updated_at = NOW()
+WHERE id = $1
+  AND deleted_at IS NULL;
+
+-- name: SoftDeleteUser :one
+UPDATE users
+SET deleted_at = NOW(),
+    status = 'deleted',
+    session_version = session_version + 1,
+    updated_at = NOW()
+WHERE id = $1
+  AND deleted_at IS NULL
+  AND role <> 'super_admin'
+RETURNING *;
+
+-- name: RestoreSoftDeletedUser :one
+UPDATE users
+SET deleted_at = NULL,
+    deactivated_at = NULL,
+    deactivation_purge_at = NULL,
+    status = 'active',
+    updated_at = NOW()
+WHERE id = $1
+  AND deleted_at IS NOT NULL
+  AND email NOT LIKE 'deleted\_%@deleted.invalid' ESCAPE '\'
+RETURNING *;
+
+-- name: ListUsersIncludingDeleted :many
+SELECT * FROM users
+WHERE (sqlc.arg(include_deleted)::boolean = TRUE OR deleted_at IS NULL)
+  AND (sqlc.arg(search)::text = '' OR lower(email) LIKE '%' || lower(sqlc.arg(search)::text) || '%' OR lower(full_name) LIKE '%' || lower(sqlc.arg(search)::text) || '%')
+ORDER BY created_at DESC
+LIMIT sqlc.arg(result_limit)::integer OFFSET sqlc.arg(result_offset)::integer;
+[[- if .WithOAuth]]
+
+-- name: DeleteUserIdentitiesByUserID :exec
+DELETE FROM user_identities WHERE user_id = $1;
+[[- end]]
+[[- end]]

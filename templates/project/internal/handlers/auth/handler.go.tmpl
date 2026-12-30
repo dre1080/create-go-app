@@ -1,0 +1,274 @@
+package auth
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+[[- if .WithAccountLifecycle]]
+	"time"
+[[- end]]
+
+	"github.com/jackc/pgx/v5"
+	"github.com/labstack/echo/v5"
+
+	authpkg "[[.ModulePath]]/internal/auth"
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/flash"
+	"[[.ModulePath]]/internal/handlers/web"
+	"[[.ModulePath]]/internal/ids"
+	"[[.ModulePath]]/internal/middleware"
+	"[[.ModulePath]]/internal/rbac"
+	"[[.ModulePath]]/internal/validator"
+	pages "[[.ModulePath]]/ui/pages/auth"
+)
+
+// Handler serves login, registration, password recovery, and CSRF-protected logout routes.
+type Handler struct {
+	deps *web.Deps
+}
+
+// New constructs an auth Handler.
+func New(deps *web.Deps) *Handler { return &Handler{deps: deps} }
+
+// RegisterRoutes mounts authentication and password recovery endpoints.
+func (h *Handler) RegisterRoutes(g *echo.Group) {
+	g.GET("/login", h.ShowLogin)
+	g.POST("/login", h.Login)
+	g.GET("/register", h.ShowRegister)
+	g.POST("/register", h.Register)
+	g.GET("/forgot-password", h.ShowForgotPassword)
+	g.POST("/forgot-password", h.ForgotPassword)
+	g.GET("/reset-password", h.ShowResetPassword)
+	g.POST("/reset-password", h.ResetPassword)
+	g.POST("/logout", h.Logout)
+}
+
+type loginForm struct {
+	Email    string `form:"email"    label:"Email address" validate:"required,email,max=255"`
+	Password string `form:"password" label:"Password"      validate:"required,min=1,max=256"`
+}
+
+type registerForm struct {
+	FullName string `form:"full_name" label:"Full name"     validate:"required,min=2,max=120"`
+	Email    string `form:"email"     label:"Email address" validate:"required,work_email,max=255"`
+	Phone    string `form:"phone"     label:"Phone number"  validate:"omitempty"`
+	Country  string `form:"country"   label:"Country"       validate:"omitempty,max=4"`
+	Password string `form:"password"  label:"Password"      validate:"required,min=8,max=256"`
+}
+
+// ShowLogin renders the sign-in form.
+func (h *Handler) ShowLogin(c *echo.Context) error {
+	return web.Render(c, pages.Login(c.QueryParam("email"), nil))
+}
+
+// Login authenticates email + password against Argon2id and rotates the PostgreSQL session.
+func (h *Handler) Login(c *echo.Context) error {
+	form := loginForm{
+		Email:    strings.TrimSpace(strings.ToLower(c.FormValue("email"))),
+		Password: c.FormValue("password"),
+	}
+
+	if res := validator.ValidateForm(form); res.HasErrors() {
+		return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Login(form.Email, res))
+	}
+
+	ctx := c.Request().Context()
+
+	user, err := h.deps.Users.GetUserByEmailForAuth(ctx, form.Email)
+	if err != nil {
+		authpkg.DummyCheckPassword(ctx, form.Password)
+
+		if errors.Is(err, pgx.ErrNoRows) {
+			res := &validator.ValidationResult{}
+			res.SetField("email", "Invalid email or password.")
+
+			return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Login(form.Email, res))
+		}
+
+		return err
+	}
+
+	ok, err := authpkg.CheckPasswordContext(ctx, form.Password, user.PasswordHash)
+	if err != nil || !ok {
+		res := &validator.ValidationResult{}
+		res.SetField("email", "Invalid email or password.")
+
+		return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Login(form.Email, res))
+	}
+[[- if .WithAccountLifecycle]]
+
+	wasReactivated := false
+	if user.DeactivatedAt.Valid {
+		purgeAt := authpkg.EffectivePurgeAt(
+			user.DeactivatedAt,
+			user.DeactivationPurgeAt,
+			h.deps.Config.AccountGracePeriod,
+		)
+		if time.Now().UTC().After(purgeAt) {
+			res := &validator.ValidationResult{}
+			res.SetField(
+				"email",
+				"This account's recovery period has ended and it is scheduled for permanent closure.",
+			)
+
+			return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Login(form.Email, res))
+		}
+
+		restored, restoreErr := h.deps.Users.RestoreDeactivatedUser(ctx, user.ID)
+		if restoreErr != nil {
+			return restoreErr
+		}
+
+		user = restored
+		wasReactivated = true
+
+		h.recordAudit(ctx, user.ID, "account.reactivated", "user", user.ID, c.RealIP())
+	}
+[[- end]]
+
+	role, _ := rbac.ParseRole(user.Role)
+	remember := c.FormValue("remember") == "on"
+
+	err = h.deps.Sessions.Establish(
+		c,
+		user.ID,
+		user.SessionVersion,
+		remember,
+		role.IsPrivileged(),
+		true,
+	)
+	if err != nil {
+		return err
+	}
+
+	dest := middleware.SafeReturnTo(c.QueryParam("return_to"))
+	if dest == "" {
+[[- if .WithAdmin]]
+		dest = "/dashboard"
+[[- else]]
+		dest = "/"
+[[- end]]
+	}
+[[- if .WithAccountLifecycle]]
+
+	if wasReactivated {
+		if h.deps.Mailer != nil {
+			dashURL := strings.TrimRight(h.deps.Config.BaseURL, "/") + dest
+
+			body, mErr := h.deps.Mailer.RenderAccountReactivated(user.FullName, dashURL)
+			if mErr == nil {
+				h.sendTransactionalEmail(
+					ctx,
+					user.Email,
+					user.FullName,
+					"Welcome back — your [[.Name]] account is active again",
+					body,
+				)
+			}
+		}
+
+		flash.SetSuccess(
+			c,
+			"Welcome back! Your account has been reactivated and scheduled deactivation was canceled.",
+		)
+	} else {
+		flash.SetSuccess(c, "Welcome back!")
+	}
+[[- else]]
+
+	flash.SetSuccess(c, "Welcome back!")
+[[- end]]
+
+	return c.Redirect(http.StatusSeeOther, dest)
+}
+
+// ShowRegister renders the account registration form.
+func (h *Handler) ShowRegister(c *echo.Context) error {
+	return web.Render(c, pages.Register(pages.RegisterValues{}, nil))
+}
+
+// Register creates a new user account with TypeID PK, validated E.164 phone, and zxcvbn password policy.
+func (h *Handler) Register(c *echo.Context) error {
+	vals := pages.RegisterValues{
+		FullName: strings.TrimSpace(c.FormValue("full_name")),
+		Email:    strings.TrimSpace(strings.ToLower(c.FormValue("email"))),
+		Phone:    strings.TrimSpace(c.FormValue("phone")),
+		Country:  strings.TrimSpace(c.FormValue("country")),
+	}
+	dialCode := strings.TrimSpace(c.FormValue("phone_dial_code"))
+	pw := c.FormValue("password")
+
+	res := validator.ValidateForm(registerForm{
+		FullName: vals.FullName,
+		Email:    vals.Email,
+		Phone:    vals.Phone,
+		Country:  vals.Country,
+		Password: pw,
+	})
+
+	phoneE164 := ""
+	if vals.Phone != "" {
+		normalized, err := validator.NormalizePhoneWithDialCode(vals.Phone, dialCode)
+		if err != nil {
+			res.SetField("phone", err.Error())
+		} else {
+			phoneE164 = normalized
+		}
+	}
+
+	if msg := validator.FriendlyPasswordError(pw, vals.FullName, vals.Email); msg != "" {
+		res.SetField("password", msg)
+	}
+
+	if res.HasErrors() {
+		return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Register(vals, res))
+	}
+
+	ctx := c.Request().Context()
+
+	userID, err := ids.NewUser()
+	if err != nil {
+		return err
+	}
+
+	hash, err := authpkg.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+
+	user, err := h.deps.Users.CreateUser(ctx, database.CreateUserParams{
+		ID:           userID,
+		Email:        vals.Email,
+		FullName:     vals.FullName,
+		PhoneE164:    phoneE164,
+		CountryIso2:  vals.Country,
+		PasswordHash: hash,
+		Role:         string(rbac.RoleUser),
+	})
+	if err != nil {
+		res.SetField("email", "An account with that email already exists.")
+		return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Register(vals, res))
+	}
+
+	err = h.deps.Sessions.Establish(c, user.ID, user.SessionVersion, false, false, true)
+	if err != nil {
+		return err
+	}
+
+	flash.SetSuccess(c, "Your account has been created.")
+
+[[if .WithAdmin]]	dest := "/dashboard"[[else]]	dest := "/"[[end]]
+
+	return c.Redirect(http.StatusSeeOther, dest)
+}
+
+// Logout destroys the server-side PostgreSQL session and redirects home.
+func (h *Handler) Logout(c *echo.Context) error {
+	if err := h.deps.Sessions.Destroy(c); err != nil {
+		return err
+	}
+
+	flash.SetInfo(c, "You have been signed out.")
+
+	return c.Redirect(http.StatusSeeOther, "/")
+}

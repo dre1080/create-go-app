@@ -1,0 +1,49 @@
+package dashboard
+
+import (
+[[- if .WithAccountLifecycle]]
+	"fmt"
+
+[[- end]]
+	"[[.ModulePath]]/ui/components"
+	"[[.ModulePath]]/ui/layouts"
+)
+
+templ Index(fullName, role string[[if .WithAccountLifecycle]], graceDays int[[end]]) {
+	@layouts.Dashboard("Dashboard") {
+		<div class="space-y-6">
+			<div class="flex flex-wrap items-center justify-between gap-4">
+				<div>
+					<h1 class="font-display text-2xl font-bold text-base-content">Welcome, { fullName }</h1>
+					<p class="text-sm text-base-content/70">Signed in with role <span class="badge badge-outline font-mono text-xs">{ role }</span></p>
+				</div>
+			</div>
+			<div class="grid gap-4 sm:grid-cols-3">
+				@components.StatCard("Status", 1, "Account active")
+			</div>
+			[[- if .WithAccountLifecycle]]
+			if role != "super_admin" {
+				<div class="space-y-3 card-surface border-error/30 p-6">
+					<div class="space-y-1">
+						<h2 class="font-display text-base font-bold text-base-content">Deactivate account</h2>
+						<p class="text-xs/relaxed text-base-content/70">
+							Start a two-step deactivation with a { fmt.Sprintf("%d-day", graceDays) } recovery grace period and reminder notifications. Sign back in anytime before permanent closure to restore automatically.
+						</p>
+					</div>
+					<div>
+						<button
+							type="button"
+							class="btn btn-outline border-error/40 text-error btn-sm hover:bg-error/10"
+							data-on:click__prevent="document.getElementById('deactivate-account-modal').showModal()"
+						>Deactivate account</button>
+					</div>
+				</div>
+				@components.DeactivateModal(components.DeactivateModalProps{
+					ID:        "deactivate-account-modal",
+					GraceDays: graceDays,
+				})
+			}
+			[[- end]]
+		</div>
+	}
+}

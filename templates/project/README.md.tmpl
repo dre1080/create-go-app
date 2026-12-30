@@ -1,0 +1,176 @@
+# [[.Name]]
+
+Full-stack Go 1.27+ web application built on **Echo v5**, **Templ**, **Datastar v1**, **DaisyUI v5**, **Tailwind CSS v4**, **PostgreSQL 18**, **sqlc**, **Goose v3**, **Go esbuild**, and **Air**.
+
+## Architecture & Features
+
+- **HTTP & Middleware**: Echo v5 (`internal/server`, `internal/middleware`) with structured `slog` logging, panic recovery, CSRF protection, per-request CSP nonces[[if eq .AssetMode "cdn"]] (with CDN origin support)[[end]], and PostgreSQL-backed rate limiting.
+- **UI & Assets**: Server-rendered Templ components (`ui/`), Datastar v1 SSE interactivity, native CSS MPA View Transitions + Speculation Rules, DaisyUI v5 dark-first Vercel monochrome theme (`app-dark` default / `app-light` toggle with zero-FOUC persistence), Tailwind CSS v4, smooth CSS Grid/`@starting-style` form feedback animations, monochrome sideways helmet brand mark (`BrandMark`) + B&W mascot, HugeIcons SVG codegen, and a pure-Go esbuild pipeline (`internal/assets/build`) producing content-hashed `static/manifest.json`.
+- **Database**: PostgreSQL 18 (`pgx/v5`), DDL-driven `sqlc` (`db/queries/` → `internal/database/`), advisory-locked Goose v3 migrations (`db/migrations/`), and K-sortable TypeID primary keys (`internal/ids/`).
+- **Validation**: Reusable Templ form controls (`EmailInput`, `PhoneInput`, `PasswordInput`, `Combobox`, `CountrySelect`) backed by `internal/validator/` (`AfterShip/email-verifier` + singleflight MX cache, `mailcheck` typo hints, `libphonenumber`, `zxcvbn`, `go-playground/validator/v10`) and live Datastar SSE endpoints (`/validate/email`, `/validate/password`).
+[[- if .WithAuth]]
+- **Authentication, Recovery & RBAC**: Durable PostgreSQL sessions (`internal/session`, `__Host-session` in production, Argon2id hashing, OWASP idle/absolute/privileged lifetimes), Casbin v3 lock-free O(1) RBAC (`internal/rbac`: `super_admin` > `admin` > `staff` > `user`), idempotent default `super_admin` bootstrap (`SUPER_ADMIN_*`, `create-admin`), and OWASP-hardened password reset (`/forgot-password`, `/reset-password` with 256-bit SHA-256 single-use tokens, `Referrer-Policy: no-referrer`, `session_version` bump, full session revocation, and security alert email).
+[[- end]]
+[[- if .WithAccountLifecycle]]
+- **Soft Deletion & Account Deactivation (`account_lifecycle`)**: Case-insensitive PostgreSQL partial unique indexes (`WHERE deleted_at IS NULL`), two-step link-scanner-safe deactivation (typed `DEACTIVATE` modal → 24h email token → read-only GET + atomic POST), configurable grace period (`ACCOUNT_GRACE_PERIOD`, default `720h` / 30 days), transactional River reminders (15d/7d/1d remaining with `DeactivatedAtUnix` cycle guard), automatic reactivation on sign-in, 6-hourly Day-30 GDPR PII anonymization archival sweep, and Admin soft-delete/restore controls.
+[[- end]]
+[[- if .WithOAuth]]
+- **OAuth2 / OIDC**: Google, GitHub, and Microsoft Entra login providers (`internal/auth/oauth.go`).
+[[- end]]
+[[- if .WithMFA]]
+- **MFA (TOTP)**: RFC 6238 TOTP enrollment and verification (`internal/auth/totp.go`).
+[[- end]]
+[[- if .WithAdmin]]
+- **Dashboard & Admin Console**: Authenticated `/dashboard` plus Casbin-protected `/admin` KPI overview and `/admin/users` search.
+[[- end]]
+[[- if .WithTenantRLS]]
+- **Multi-Tenant PostgreSQL RLS**: `FORCE ROW LEVEL SECURITY` with fail-closed `[[.DBName]]_tenant_rls` role (`internal/tenant/isolation.go`: `WithTenantTx`, `WithAdminBypassTx`, startup `VerifyTenantIsolation`).
+[[- end]]
+[[- if .WithVector]]
+- **Generic HNSW Vector Search**: Polymorphic `vector_embeddings` table (`internal/vector/store.go`) supporting single-table, multi-column, and cross-table cosine search with pgvector 0.8+ `hnsw.iterative_scan = 'strict_order'`.
+[[- end]]
+[[- if .WithJobs]]
+- **Background Jobs**: River transactional PostgreSQL queue (`internal/jobs`)[[if .WithAdmin]] with RiverUI mounted at `/admin/system/jobs`[[end]].
+[[- end]]
+[[- if .WithS3]]
+- **Object Storage**: S3/R2 client (`internal/storage`) with strict MIME sniffing allowlist.
+[[- end]]
+[[- if .WithEmail]]
+- **Email**: Transactional mailer (`internal/mailer`) supporting Resend API and SMTP (local Mailpit in dev).
+[[- end]]
+[[- if .WithTurnstile]]
+- **Bot Protection**: Cloudflare Turnstile verification (`internal/auth/turnstile.go`, `internal/middleware/turnstile.go`).
+[[- end]]
+[[- if .WithSentry]]
+- **Observability**: Sentry Echo middleware and goroutine panic capture (`internal/sentry`).
+[[- end]]
+
+## Prerequisites
+
+- **Go 1.27+**
+- **Bun** (JS dependencies, Tailwind CSS v4 CLI, JS unit tests, ESLint)
+- **Docker** (for automatic reusable local Testcontainers: PostgreSQL 18[[if .WithEmail]], Mailpit[[end]][[if .WithS3]], MinIO[[end]])
+- **ffmpeg** (optional; enables automatic WebP image optimization)
+- **golangci-lint v2** & **nilaway** (for `make lint`)
+
+## Quick Start
+
+```bash
+cp .env.example .env
+make setup   # mise trust/install (Go 1.27, Bun, linters[[if .WithKamal]], Ruby + Kamal[[end]]) + deps + codegen
+make dev
+```
+
+`make dev` launches:
+- **Air live-reload proxy**: `http://localhost:7331` → Echo v5 on `http://localhost:[[.Port]]`
+- **Go esbuild watcher**: Incremental Tailwind v4 + JS/font/media builds
+- **Dev Testcontainers**: Automatically boots/reuses PostgreSQL 18[[if .WithEmail]], Mailpit[[end]][[if .WithS3]], and MinIO[[end]] and applies Goose migrations (set `SKIP_CONTAINERS=true` and `DATABASE_URL` to use an external PostgreSQL instance).
+
+## Common Commands
+
+### Make Targets
+
+| Command | Description |
+| --- | --- |
+| `make setup` | Run `make tools`, install Go/JS deps, and generate icons, Templ, and sqlc |
+| `make tools` | Run `mise trust && mise install` from `.mise.toml` |
+| `make dev` | Start Air server proxy (`:7331 -> :[[.Port]]`) and esbuild asset watcher |
+| `make build` | Generate icons/Templ, compile hashed production assets, build `bin/[[.AppSlug]]` |
+| `make test` | Run race-enabled Go tests (`gotestsum`) and Bun JS tests |
+| `make lint` | Run `golangci-lint` v2, `nilaway`, and ESLint (JS, Templ, Tailwind v4) |
+| `make vuln` | Run `govulncheck ./...` |
+[[- if .WithKamal]]
+| `make deploy` | Deploy to production via Kamal (`kamal deploy`) |
+[[- end]]
+| `make fix` | Auto-fix and format Go, JS, and Templ files |
+| `make icons` | Regenerate `ui/components/icons.templ` from used `Icon*()` calls and compile Templ |
+| `make sqlc` | Regenerate `internal/database/*.go` from `db/migrations/` and `db/queries/` |
+| `make check-generated` | Assert zero drift across icons, Templ, and sqlc generated files |
+| `make migrate` / `rollback` / `reset` | Apply, roll back, or reset Goose migrations |
+[[- if .WithAuth]]
+| `make seed-admin` | Create or idempotently seed the default `super_admin` account (`create-admin`) |
+[[- end]]
+| `make outdated` | Check outdated direct Go and JS dependencies |
+
+### Single-Binary CLI (`[[.AppSlug]]`)
+
+```bash
+go run ./cmd/[[.AppSlug]] serve            # Run HTTP server (default subcommand)
+go run ./cmd/[[.AppSlug]] migrate          # Apply pending Goose migrations (--status to inspect)
+go run ./cmd/[[.AppSlug]] rollback --step  # Roll back latest migration
+go run ./cmd/[[.AppSlug]] reset --yes      # Drop and reapply all migrations
+go run ./cmd/[[.AppSlug]] assets build     # Production fingerprinted asset build + manifest
+go run ./cmd/[[.AppSlug]] assets watch     # Incremental dev asset watcher
+go run ./cmd/[[.AppSlug]] assets icons     # Scan ui/**/*.templ and regenerate HugeIcons
+[[- if .WithAuth]]
+go run ./cmd/[[.AppSlug]] create-admin     # Seed default super_admin from .env (or auto-generate password)
+go run ./cmd/[[.AppSlug]] create-user --email user@[[.Domain]] --name "Jane" --role admin  # Omit --password to auto-generate
+[[- end]]
+go run ./cmd/[[.AppSlug]] version          # Print build version and commit
+```
+
+## Project Layout
+
+```text
+cmd/[[.AppSlug]]/         # Single-binary Cobra entrypoint
+assets/                   # Frontend source CSS, JS, and static media
+db/
+  migrations/             # Goose v3 zero-padded SQL migrations (source of truth for sqlc)
+  queries/                # Typed sqlc query definitions
+internal/
+  assets/                 # Embedded static FS, manifest resolver, Go esbuild pipeline
+  cli/                    # Cobra subcommands (serve, migrate, assets, version[[if .WithAuth]], create-user[[end]])
+  config/                 # Strict fail-closed env config (caarlos0/env/v11)
+  database/               # pgxpool setup, WithTx helper, sqlc-generated queries
+  datastar/               # Datastar v1 SSE adapter and signal helpers
+  devcontainers/          # Local dev Testcontainers bootstrap
+  flash/                  # Cookie-backed flash banners
+  handlers/               # Vertical HTTP slices (home, validate[[if .WithAuth]], auth[[end]][[if .WithAccountLifecycle]], account[[end]][[if .WithAdmin]], dashboard, admin[[end]], web)
+  ids/                    # TypeID generators and prefix validators
+  middleware/             # CSRF, CSP, recovery, error handler, rate limiter, assets[[if .WithAuth]], auth/RBAC[[end]][[if .WithTurnstile]], turnstile[[end]]
+  server/                 # Echo v5 assembly, static ETag/cache headers, graceful shutdown
+  validator/              # Email (syntax + singleflight MX), phone, country, zxcvbn, form structs
+[[- if .WithAuth]]
+  auth/                   # Argon2id passwords, default super_admin bootstrap, SHA-256 tokens[[if .WithAccountLifecycle]], grace-period helpers[[end]][[if .WithOAuth]], OAuth2/OIDC[[end]][[if .WithMFA]], TOTP MFA[[end]][[if .WithTurnstile]], Turnstile[[end]]
+  rbac/                   # Casbin v3 model, policy.csv, lock-free O(1) permission matrix
+  session/                # Durable PostgreSQL session manager & token storage
+[[- end]]
+[[- if .WithTenantRLS]]
+  tenant/                 # Multi-tenant PostgreSQL FORCE RLS helpers (WithTenantTx / WithAdminBypassTx)
+[[- end]]
+[[- if .WithVector]]
+  vector/                 # Generic HNSW vector store & iterative search
+[[- end]]
+[[- if .WithJobs]]
+  jobs/                   # River client, workers, and RiverUI handler
+[[- end]]
+[[- if .WithS3]]
+  storage/                # S3/R2 upload/download client with MIME allowlist
+[[- end]]
+[[- if .WithEmail]]
+  mailer/                 # Resend & SMTP transactional email client
+[[- end]]
+[[- if .WithSentry]]
+  sentry/                 # Sentry initialization and flush hook
+[[- end]]
+ui/
+  components/             # Reusable Templ inputs, alerts, stat cards, error page, HugeIcons
+  layouts/                # App shell (View Transitions + Speculation Rules)[[if .WithAdmin]] and dashboard layout[[end]]
+  pages/                  # Vertical page templates
+```
+
+## Configuration
+
+Generated projects include a local gitignored `.env` pre-filled from `.env.example`[[if .WithAuth]] (including `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_NAME`, and `SUPER_ADMIN_PASSWORD` when auto-generated — `.env.example` stays empty and safe to commit)[[end]]. `APP_ENV` defaults to `production` (fail-closed) when unset — `staging` and `production` enforce non-default `SESSION_SECRET_KEY` (≥32 bytes), explicit `DATABASE_URL`, and public HTTPS `BASE_URL` (plus HTTPS `ASSETS_CDN_URL` when set).
+[[- if .WithKamal]]
+
+## Deployment (Kamal v2 + Caddy)
+
+Production deploys via GitHub Actions (`.github/workflows/ci.yml`) and Kamal v2 (`config/deploy.yml`, `config/Caddyfile`, multi-stage `Dockerfile`):
+
+1. Configure repository secrets: `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS`, `KAMAL_SECRETS` (and optional `DOCKER_USERNAME` / `DOCKER_PASSWORD`).
+2. Update server IPs and registry settings in `config/deploy.yml` and domain in `config/Caddyfile`.
+3. Push to `main` — CI runs tests, codegen drift check, linters, NilAway, `govulncheck`, and deploys via `kamal deploy`.
+[[- end]]
+
+See [AGENTS.md](AGENTS.md) for engineering invariants and contributor/AI agent workflow rules.

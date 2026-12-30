@@ -1,0 +1,126 @@
+.PHONY: setup tools dev dev/server dev/assets icons build test check-generated lint lint/go lint/js vuln fix fix/go fix/js format format/go format/templ sqlc migrate rollback reset[[if .WithAuth]] seed-admin[[end]] outdated outdated/go outdated/js[[if .WithKamal]] deploy[[end]]
+
+GO             ?= go
+BINARY         ?= [[.AppSlug]]
+BIN_DIR        ?= bin
+VERSION        ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT         ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+CGO_ENABLED    ?= 0
+GO_BUILD_FLAGS ?= -trimpath -buildvcs=false
+LDFLAGS        ?= -s -w -X [[.ModulePath]]/internal/cli.Version=$(VERSION) -X [[.ModulePath]]/internal/cli.Commit=$(COMMIT)
+
+setup: tools
+	@echo "Installing Go and JS dependencies and generating code..."
+	$(GO) mod tidy
+	bun install
+	$(GO) generate ./ui/components
+	$(GO) tool templ generate
+	$(GO) tool sqlc generate
+
+tools:
+	@echo "Installing toolchain via mise..."
+	mise trust && mise install
+
+dev:
+	@echo "Starting development services (Air proxy on :7331 -> Echo v5 on :[[.Port]])..."
+	@$(MAKE) -j2 dev/server dev/assets
+
+dev/server:
+	APP_ENV=development PORT=[[.Port]] go tool air
+
+dev/assets:
+	go run ./cmd/[[.AppSlug]] assets watch
+
+icons:
+	go generate ./ui/components && go tool templ generate
+
+build:
+	@echo "Building production assets and binary..."
+	go generate ./ui/components
+	go tool templ generate
+	go run ./cmd/[[.AppSlug]] assets build
+	CGO_ENABLED=$(CGO_ENABLED) $(GO) build $(GO_BUILD_FLAGS) -ldflags="$(LDFLAGS)" -o $(BIN_DIR)/$(BINARY) ./cmd/[[.AppSlug]]
+
+test:
+	SKIP_CONTAINERS=false DATABASE_URL="" go tool gotestsum --no-color=false -- -race ./...
+	bun test
+
+check-generated:
+	@echo "Regenerating icons, templ, and sqlc output, asserting no drift..."
+	go generate ./ui/components
+	go tool templ generate
+	go tool sqlc generate
+	test -z "$$(git status --porcelain -- 'ui/components/icons.templ' '*_templ.go' 'internal/database/*.sql.go' 'internal/database/models.go' 'internal/database/querier.go' 'internal/database/db.go')" || { echo "Generated code is out of date. Commit the diff below:"; git status --porcelain -- 'ui/components/icons.templ' '*_templ.go' 'internal/database/*.sql.go' 'internal/database/models.go' 'internal/database/querier.go' 'internal/database/db.go'; exit 1; }
+
+lint: lint/go lint/js
+
+lint/go:
+	golangci-lint run ./...
+	nilaway -include-pkgs="[[.ModulePath]]" -test=false ./...
+
+lint/js:
+	bun run lint
+
+vuln:
+	govulncheck ./...
+
+fix: fix/go fix/js format/templ
+
+fix/go:
+	golangci-lint run --fix ./...
+	golangci-lint fmt ./...
+
+fix/js:
+	bun run lint:fix
+
+format: format/go format/templ
+
+format/go:
+	golangci-lint fmt ./...
+
+format/templ:
+	go tool templ fmt ui
+
+sqlc:
+	go tool sqlc generate
+
+migrate:
+	go run ./cmd/[[.AppSlug]] migrate
+
+rollback:
+	go run ./cmd/[[.AppSlug]] rollback
+
+reset:
+	go run ./cmd/[[.AppSlug]] reset --yes
+[[- if .WithAuth]]
+
+seed-admin:
+	go run ./cmd/[[.AppSlug]] create-admin
+[[- end]]
+[[- if .WithKamal]]
+
+deploy:
+	kamal deploy
+[[- end]]
+
+outdated:
+	@$(MAKE) --no-print-directory outdated/go
+	@printf '\n'
+	@$(MAKE) --no-print-directory outdated/js
+
+outdated/go:
+	@echo "Checking for outdated Go dependencies..."
+	@go list -u -m -f '{{if and (not .Indirect) .Update}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Update.Version}}{{end}}' all | awk -F'\t' \
+	'BEGIN{ w1=7; w2=7; w3=6 } '\
+	'NF==3{ n++; c1[n]=$$1; c2[n]=$$2; c3[n]=$$3; if(length($$1)>w1) w1=length($$1); if(length($$2)>w2) w2=length($$2); if(length($$3)>w3) w3=length($$3) } '\
+	'END{ if(n==0){ print "All direct Go modules are up to date."; exit } '\
+	'for(i=0;i<w1+2;i++) h1=h1"─"; for(i=0;i<w2+2;i++) h2=h2"─"; for(i=0;i<w3+2;i++) h3=h3"─"; '\
+	'printf "┌%s┬%s┬%s┐\n", h1, h2, h3; '\
+	'printf "│ %-*s │ %-*s │ %-*s │\n", w1, "Package", w2, "Current", w3, "Update"; '\
+	'printf "├%s┼%s┼%s┤\n", h1, h2, h3; '\
+	'for(i=1;i<=n;i++) printf "│ %-*s │ \033[33m%-*s\033[0m │ \033[32m%-*s\033[0m │\n", w1, c1[i], w2, c2[i], w3, c3[i]; '\
+	'printf "└%s┴%s┴%s┘\n", h1, h2, h3 }'
+
+outdated/js:
+	@echo "Checking for outdated JS dependencies..."
+	@bun outdated

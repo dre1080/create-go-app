@@ -1,0 +1,145 @@
+package components
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"strings"
+
+	"[[.ModulePath]]/internal/validator"
+)
+
+type PhoneInputProps struct {
+	Name           string
+	Value          string
+	Label          string
+	Error          string
+	Required       bool
+	DefaultCountry string
+}
+
+func resolvePhoneParts(defaultCountry, value string) (validator.Country, string) {
+	iso2, _, national := validator.SplitPhone(value, defaultCountry)
+	return validator.CountryByISO2(iso2), national
+}
+
+func sanitizeSignalPrefix(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+
+	if b.Len() == 0 {
+		return "phone"
+	}
+
+	return b.String()
+}
+
+func phoneSignalJSON(p string, selected validator.Country, national string) string {
+	raw, err := json.Marshal(map[string]any{
+		"_" + p + "Open": false,
+		"_" + p + "Q":    "",
+		"_" + p + "Iso":  selected.ISO2,
+		"_" + p + "Dial": selected.DialCode,
+		"_" + p + "Flag": selected.Flag,
+		"_" + p + "Nat":  national,
+	})
+	if err != nil {
+		return "{}"
+	}
+
+	return string(raw)
+}
+
+templ PhoneInput(props PhoneInputProps) {
+	{{ selected, national := resolvePhoneParts(props.DefaultCountry, props.Value) }}
+	{{ p := sanitizeSignalPrefix(props.Name) }}
+	{{ fieldID := "phone-" + strings.ReplaceAll(props.Name, "_", "-") }}
+	<fieldset class="fieldset w-full space-y-1.5">
+		if props.Label != "" {
+			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
+				{ props.Label }
+				if props.Required {
+					<span class="ml-0.5 text-error">*</span>
+				}
+			</legend>
+		}
+		<div
+			class={ "field-surface relative flex w-full items-stretch " + map[bool]string{true: "border-error", false: ""}[props.Error != ""] }
+			data-signals={ phoneSignalJSON(p, selected, national) }
+			data-on:click__outside={ fmt.Sprintf("$_%sOpen = false", p) }
+			data-on:keydown__window={ fmt.Sprintf("evt.key === 'Escape' && ($_%sOpen = false)", p) }
+		>
+			<input type="hidden" name={ props.Name + "_dial_code" } value={ selected.ISO2 } data-attr:value={ fmt.Sprintf("$_%sIso", p) }/>
+			<button
+				type="button"
+				aria-haspopup="listbox"
+				data-attr:aria-expanded={ fmt.Sprintf("$_%sOpen ? 'true' : 'false'", p) }
+				data-on:click={ fmt.Sprintf("$_%sOpen = !$_%sOpen; $_%sQ = ''", p, p, p) }
+				class="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-l-xl border-r border-base-300 bg-base-200 px-3 py-2 text-xs font-semibold text-base-content hover:bg-base-300/60"
+			>
+				<span class="text-base leading-none" data-text={ fmt.Sprintf("$_%sFlag", p) }>{ selected.Flag }</span>
+				<span class="font-mono text-xs text-base-content/80" data-text={ fmt.Sprintf("$_%sDial", p) }>{ selected.DialCode }</span>
+				@IconArrowDown01("size-3.5 text-base-content/50")
+			</button>
+			<input
+				id={ fieldID }
+				type="tel"
+				name={ props.Name }
+				value={ national }
+				data-bind={ "_" + p + "Nat" }
+				autocomplete="tel-national"
+				placeholder="555 123 4567"
+				required?={ props.Required }
+				class="w-full rounded-r-xl bg-transparent px-3 py-2 text-sm text-base-content placeholder:text-base-content/40 focus:outline-none"
+			/>
+			<div
+				data-show={ fmt.Sprintf("$_%sOpen", p) }
+				class="absolute top-full left-0 z-50 mt-1.5 w-80 max-w-[calc(100vw-2rem)] overflow-hidden dropdown-surface"
+				style="display:none"
+			>
+				<div class="border-b border-base-300 bg-base-100 p-2">
+					<input
+						id={ fieldID + "-search" }
+						type="search"
+						autocomplete="off"
+						data-bind={ "_" + p + "Q" }
+						placeholder="Search country or dial code..."
+						class="input w-full rounded-lg border-base-300 bg-base-200 text-xs text-base-content input-sm placeholder:text-base-content/40"
+					/>
+				</div>
+				<ul role="listbox" class="max-h-64 divide-y divide-base-300/60 overflow-y-auto py-1 text-sm">
+					<li data-show={ fmt.Sprintf("$_%sQ.trim() === ''", p) } class="bg-base-300/60 px-3 py-1.5 text-[11px] font-bold tracking-wider text-base-content uppercase">Popular</li>
+					for _, c := range validator.PinnedCountries() {
+						@phoneOptionItem(p, c, c.ISO2 == selected.ISO2)
+					}
+					<li data-show={ fmt.Sprintf("$_%sQ.trim() === ''", p) } class="border-t border-base-300 bg-base-100 px-3 py-1.5 text-[11px] font-bold tracking-wider text-base-content/60 uppercase">All Countries</li>
+					for _, c := range validator.RestCountries() {
+						@phoneOptionItem(p, c, c.ISO2 == selected.ISO2)
+					}
+				</ul>
+			</div>
+		</div>
+		@FieldError(props.Error)
+	</fieldset>
+}
+
+templ phoneOptionItem(p string, c validator.Country, isSelected bool) {
+	{{ searchKey := strings.ToLower(c.Name + " " + c.ISO2 + " " + c.DialCode) }}
+	<li
+		role="option"
+		aria-selected={ map[bool]string{true: "true", false: "false"}[isSelected] }
+		data-attr:aria-selected={ fmt.Sprintf("$_%sIso === %q ? 'true' : 'false'", p, c.ISO2) }
+		data-show={ fmt.Sprintf("$_%sQ.trim() === '' || %q.includes($_%sQ.trim().toLowerCase())", p, searchKey, p) }
+		data-on:click={ fmt.Sprintf("$_%sIso = %q; $_%sDial = %q; $_%sFlag = %q; $_%sOpen = false; $_%sQ = ''", p, c.ISO2, p, c.DialCode, p, c.Flag, p, p) }
+		class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-base-content/85 hover:bg-base-300/50 aria-selected:bg-base-300 aria-selected:font-semibold aria-selected:text-base-content"
+	>
+		<span class="flex min-w-0 items-center gap-2">
+			<span class="shrink-0 text-base leading-none">{ c.Flag }</span>
+			<span class="truncate">{ c.Name }</span>
+		</span>
+		<span class="shrink-0 font-mono text-xs text-base-content/55">{ c.DialCode }</span>
+	</li>
+}

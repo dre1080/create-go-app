@@ -1,0 +1,51 @@
+package ids
+
+import (
+	"fmt"
+
+	"go.jetify.com/typeid"
+)
+
+const (
+	PrefixUser         = "usr"
+	PrefixSession      = "ses"
+	PrefixOrganisation = "org"
+	PrefixToken        = "tok"
+	PrefixIdentity     = "idnt"
+	PrefixAuditLog     = "aud"
+	PrefixEmbedding    = "emb"
+	PrefixRateLimit    = "rlm"
+)
+
+// New generates a K-sortable TypeID string with prefix.
+func New(prefix string) (string, error) {
+	id, err := typeid.WithPrefix(prefix)
+	if err != nil {
+		return "", fmt.Errorf("generate %s id: %w", prefix, err)
+	}
+
+	return id.String(), nil
+}
+
+// Parse verifies that raw is a valid TypeID matching expectedPrefix.
+func Parse(raw, expectedPrefix string) (string, error) {
+	parsed, err := typeid.FromString(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s id: %w", expectedPrefix, err)
+	}
+
+	if parsed.Prefix() != expectedPrefix {
+		return "", fmt.Errorf("expected prefix %q, got %q", expectedPrefix, parsed.Prefix())
+	}
+
+	return parsed.String(), nil
+}
+
+func NewUser() (string, error)         { return New(PrefixUser) }
+func NewSession() (string, error)      { return New(PrefixSession) }
+func NewOrganisation() (string, error) { return New(PrefixOrganisation) }
+func NewToken() (string, error)        { return New(PrefixToken) }
+func NewIdentity() (string, error)     { return New(PrefixIdentity) }
+func NewAuditLog() (string, error)     { return New(PrefixAuditLog) }
+func NewEmbedding() (string, error)    { return New(PrefixEmbedding) }
+func NewRateLimit() (string, error)    { return New(PrefixRateLimit) }

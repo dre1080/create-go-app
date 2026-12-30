@@ -1,0 +1,13 @@
+package components
+
+import "strconv"
+
+templ StatCard(label string, value int64, hint string) {
+	<div class="stat stats-surface p-5">
+		<div class="stat-title text-xs font-semibold tracking-wide text-base-content/55 uppercase">{ label }</div>
+		<div class="stat-value font-display text-3xl font-bold text-base-content">{ strconv.FormatInt(value, 10) }</div>
+		if hint != "" {
+			<div class="stat-desc text-xs text-base-content/60">{ hint }</div>
+		}
+	</div>
+}

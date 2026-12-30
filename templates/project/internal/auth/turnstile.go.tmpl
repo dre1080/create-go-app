@@ -1,0 +1,59 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	turnstile "github.com/tordrt/go-turnstile"
+)
+
+// TurnstileVerifier validates Cloudflare Turnstile bot challenge tokens.
+type TurnstileVerifier struct {
+	client       *turnstile.Client
+	isProduction bool
+}
+
+// NewTurnstileVerifier initializes Turnstile verification fail-closed in production.
+func NewTurnstileVerifier(
+	siteKey, secretKey string,
+	isProduction bool,
+) (*TurnstileVerifier, error) {
+	if siteKey == "" || secretKey == "" {
+		if isProduction {
+			return nil, errors.New("turnstile keys are required in production")
+		}
+
+		return &TurnstileVerifier{client: turnstile.NewTestClient(), isProduction: false}, nil
+	}
+
+	client, err := turnstile.New(siteKey, secretKey)
+	if err != nil {
+		return nil, fmt.Errorf("create turnstile client: %w", err)
+	}
+
+	return &TurnstileVerifier{client: client, isProduction: isProduction}, nil
+}
+
+// VerifyToken checks a Turnstile response token against Cloudflare.
+func (v *TurnstileVerifier) VerifyToken(ctx context.Context, token, remoteIP string) (bool, error) {
+	if v == nil {
+		return false, errors.New("turnstile verifier not initialized")
+	}
+
+	//nolint:gosec // G101: sentinel accepted strictly outside production.
+	if !v.isProduction && token == "mock-turnstile-pass" {
+		return true, nil
+	}
+
+	if token == "" {
+		return false, nil
+	}
+
+	resp, err := v.client.VerifyToken(ctx, token, remoteIP)
+	if err != nil {
+		return false, err
+	}
+
+	return resp.Success, nil
+}

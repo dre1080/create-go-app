@@ -1,0 +1,73 @@
+package middleware
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/config"
+	"[[.ModulePath]]/ui/components"
+)
+
+type statusCoderError interface {
+	error
+	echo.HTTPStatusCoder
+}
+
+// NewErrorHandler returns a centralized Echo v5 error handler that never leaks internal details.
+func NewErrorHandler(cfg config.Config) echo.HTTPErrorHandler {
+	return func(c *echo.Context, err error) {
+		if err == nil {
+			return
+		}
+
+		code := http.StatusInternalServerError
+		msg := "Something went wrong. Please try again shortly."
+
+		if he, ok := errors.AsType[*echo.HTTPError](err); ok {
+			code = he.Code
+			if he.Message != "" {
+				msg = he.Message
+			}
+		} else if sc, ok := errors.AsType[statusCoderError](err); ok {
+			code = sc.StatusCode()
+			if text := http.StatusText(code); text != "" {
+				msg = text
+			}
+		}
+
+		if code >= 500 {
+			slog.ErrorContext(
+				c.Request().Context(),
+				"http_error",
+				"status", code,
+				"path", c.Request().URL.Path,
+				"error", err,
+			)
+
+			if cfg.IsProductionLike() {
+				msg = "Something went wrong. Please try again shortly."
+			}
+		}
+
+		resp, unwrapErr := echo.UnwrapResponse(c.Response())
+		if unwrapErr == nil && resp.Committed {
+			return
+		}
+
+		c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+		c.Response().Header().Set("X-Robots-Tag", "noindex, nofollow")
+
+		if strings.Contains(c.Request().Header.Get(echo.HeaderAccept), echo.MIMEApplicationJSON) {
+			_ = c.JSON(code, map[string]any{"error": msg, "status": code})
+			return
+		}
+
+		c.Response().Header().Set(echo.HeaderContentType, echo.MIMETextHTMLCharsetUTF8)
+		c.Response().WriteHeader(code)
+		_ = components.ErrorPage(code, msg).Render(c.Request().Context(), c.Response())
+	}
+}

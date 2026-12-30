@@ -1,0 +1,439 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/labstack/echo/v5"
+
+	authpkg "[[.ModulePath]]/internal/auth"
+	"[[.ModulePath]]/internal/database"
+	"[[.ModulePath]]/internal/handlers/web"
+	"[[.ModulePath]]/internal/ids"
+[[- if .WithJobs]]
+	"[[.ModulePath]]/internal/jobs"
+[[- end]]
+	"[[.ModulePath]]/internal/validator"
+	pages "[[.ModulePath]]/ui/pages/auth"
+)
+
+//nolint:gosec // G101 false positive: user-facing anti-enumeration copy, not a credential.
+const genericForgotPasswordMessage = "If an account exists for that email address, we have sent a password reset link to your inbox."
+
+type forgotPasswordForm struct {
+	Email string `form:"email" label:"Email address" validate:"required,email,max=255"`
+}
+
+type resetPasswordForm struct {
+	Token           string `form:"token"            label:"Reset token"      validate:"required"`
+	Password        string `form:"password"         label:"New password"     validate:"required,min=8,max=256"`
+	ConfirmPassword string `form:"confirm_password" label:"Confirm password" validate:"required,eqfield=Password"`
+}
+
+func setSensitiveTokenHeaders(c *echo.Context) {
+	c.Response().Header().Set("Referrer-Policy", "no-referrer")
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+}
+[[- if .WithEmail]]
+
+func (h *Handler) sendTransactionalEmail(
+	ctx context.Context,
+	toEmail, toName, subject, htmlBody string,
+) {
+[[- if .WithJobs]]
+	if h.deps.Jobs != nil {
+		if _, err := h.deps.Jobs.Insert(ctx, jobs.EmailJobArgs{
+			ToEmail:  toEmail,
+			ToName:   toName,
+			Subject:  subject,
+			HTMLBody: htmlBody,
+		}, nil); err != nil {
+			slog.Warn("enqueue auth email failed", "to", toEmail, "subject", subject, "error", err)
+		}
+
+		return
+	}
+[[- end]]
+
+	if h.deps.Mailer != nil {
+		if err := h.deps.Mailer.Send(ctx, toEmail, toName, subject, htmlBody); err != nil {
+			slog.Warn("send auth email failed", "to", toEmail, "subject", subject, "error", err)
+		}
+	}
+}
+[[- end]]
+
+// ShowForgotPassword renders the password recovery request form.
+func (h *Handler) ShowForgotPassword(c *echo.Context) error {
+	return web.Render(c, pages.ForgotPassword(pages.ForgotPasswordProps{
+		Email: strings.TrimSpace(c.QueryParam("email")),
+	}))
+}
+
+// ForgotPassword issues a 256-bit single-use reset token without revealing account existence.
+func (h *Handler) ForgotPassword(c *echo.Context) error {
+	form := forgotPasswordForm{
+		Email: strings.TrimSpace(strings.ToLower(c.FormValue("email"))),
+	}
+
+	if res := validator.ValidateForm(form); res.HasErrors() {
+		return web.RenderStatus(
+			c,
+			http.StatusUnprocessableEntity,
+			pages.ForgotPassword(pages.ForgotPasswordProps{
+				Email: form.Email,
+				Errs:  res,
+			}),
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request().Context(), 5*time.Second)
+	defer cancel()
+
+	user, err := h.deps.Users.GetUserByEmailForAuth(ctx, form.Email)
+	if err == nil && strings.TrimSpace(user.PasswordHash) != "" {
+		allowReset := true
+[[- if .WithAccountLifecycle]]
+		if user.DeactivatedAt.Valid {
+			purgeAt := authpkg.EffectivePurgeAt(
+				user.DeactivatedAt,
+				user.DeactivationPurgeAt,
+				h.deps.Config.AccountGracePeriod,
+			)
+			if time.Now().UTC().After(purgeAt) {
+				allowReset = false
+			}
+		}
+[[- end]]
+
+		if allowReset {
+			ttl := h.deps.Config.PasswordResetTTL
+
+			rawToken, tokErr := authpkg.IssueSingleUseToken(
+				ctx,
+				h.deps.Users,
+				user.ID,
+				authpkg.TokenPurposePasswordReset,
+				ttl,
+			)
+			if tokErr == nil {
+				resetURL := fmt.Sprintf(
+					"%s/reset-password?token=%s",
+					strings.TrimRight(h.deps.Config.BaseURL, "/"),
+					rawToken,
+				)
+
+				h.recordAudit(
+					ctx,
+					user.ID,
+					"auth.password_reset_requested",
+					"user",
+					user.ID,
+					c.RealIP(),
+				)
+[[- if .WithEmail]]
+
+				if h.deps.Mailer != nil {
+					body, mErr := h.deps.Mailer.RenderPasswordReset(
+						user.FullName,
+						resetURL,
+						ttl,
+					)
+					if mErr == nil {
+						h.sendTransactionalEmail(
+							ctx,
+							user.Email,
+							user.FullName,
+							"Reset your [[.Name]] password",
+							body,
+						)
+					}
+				}
+[[- else]]
+
+				if h.deps.Config.IsDevelopment() {
+					slog.Warn(
+						"email module disabled; dev password reset link",
+						"email", user.Email,
+						"url", resetURL,
+					)
+				}
+[[- end]]
+			} else {
+				slog.Error("issue password reset token failed", "user_id", user.ID, "error", tokErr)
+			}
+		}
+	}
+
+	return web.Render(c, pages.ForgotPassword(pages.ForgotPasswordProps{
+		Success: genericForgotPasswordMessage,
+	}))
+}
+
+// ShowResetPassword validates the single-use reset token and renders the new password form.
+func (h *Handler) ShowResetPassword(c *echo.Context) error {
+	setSensitiveTokenHeaders(c)
+
+	token := strings.TrimSpace(c.QueryParam("token"))
+	if token == "" {
+		return web.RenderStatus(
+			c,
+			http.StatusBadRequest,
+			pages.ResetPassword(pages.ResetPasswordProps{
+				Error: "This password reset link is missing or invalid. Request a fresh link below.",
+			}),
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request().Context(), 4*time.Second)
+	defer cancel()
+
+	tokenRow, err := h.deps.Users.GetAuthTokenWithUser(ctx, database.GetAuthTokenWithUserParams{
+		TokenHash: authpkg.HashToken(token),
+		Purpose:   authpkg.TokenPurposePasswordReset,
+	})
+	if err != nil || strings.TrimSpace(tokenRow.PasswordHash) == "" {
+		return web.RenderStatus(c, http.StatusGone, pages.ResetPassword(pages.ResetPasswordProps{
+			Error: "This password reset link is invalid or has expired. Please request a new one.",
+		}))
+	}
+[[- if .WithAccountLifecycle]]
+
+	if tokenRow.DeactivatedAt.Valid {
+		purgeAt := authpkg.EffectivePurgeAt(
+			tokenRow.DeactivatedAt,
+			tokenRow.DeactivationPurgeAt,
+			h.deps.Config.AccountGracePeriod,
+		)
+		if time.Now().UTC().After(purgeAt) {
+			return web.RenderStatus(
+				c,
+				http.StatusGone,
+				pages.ResetPassword(pages.ResetPasswordProps{
+					Error: "This account's recovery period has ended and it is scheduled for permanent closure.",
+				}),
+			)
+		}
+	}
+[[- end]]
+
+	return web.Render(c, pages.ResetPassword(pages.ResetPasswordProps{
+		Token: token,
+	}))
+}
+
+// ResetPassword atomically consumes the token, updates the Argon2id hash, bumps session_version,
+// revokes all active sessions, logs the audit event, and sends a security alert email.
+func (h *Handler) ResetPassword(c *echo.Context) error {
+	setSensitiveTokenHeaders(c)
+
+	form := resetPasswordForm{
+		Token:           strings.TrimSpace(c.FormValue("token")),
+		Password:        c.FormValue("password"),
+		ConfirmPassword: c.FormValue("confirm_password"),
+	}
+	if form.Token == "" {
+		return web.RenderStatus(
+			c,
+			http.StatusBadRequest,
+			pages.ResetPassword(pages.ResetPasswordProps{
+				Error: "This password reset link is missing or invalid. Please request a new one.",
+			}),
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request().Context(), 6*time.Second)
+	defer cancel()
+
+	tokenHash := authpkg.HashToken(form.Token)
+
+	tokenRow, err := h.deps.Users.GetAuthTokenWithUser(ctx, database.GetAuthTokenWithUserParams{
+		TokenHash: tokenHash,
+		Purpose:   authpkg.TokenPurposePasswordReset,
+	})
+	if err != nil || strings.TrimSpace(tokenRow.PasswordHash) == "" {
+		return web.RenderStatus(c, http.StatusGone, pages.ResetPassword(pages.ResetPasswordProps{
+			Error: "This password reset link is invalid or has expired. Please request a new one.",
+		}))
+	}
+[[- if .WithAccountLifecycle]]
+
+	if tokenRow.DeactivatedAt.Valid {
+		purgeAt := authpkg.EffectivePurgeAt(
+			tokenRow.DeactivatedAt,
+			tokenRow.DeactivationPurgeAt,
+			h.deps.Config.AccountGracePeriod,
+		)
+		if time.Now().UTC().After(purgeAt) {
+			return web.RenderStatus(
+				c,
+				http.StatusGone,
+				pages.ResetPassword(pages.ResetPasswordProps{
+					Error: "This account's recovery period has ended and it is scheduled for permanent closure.",
+				}),
+			)
+		}
+	}
+[[- end]]
+
+	res := validator.ValidateForm(form)
+	if res.Field("password") == "" {
+		msg := validator.FriendlyPasswordError(form.Password, tokenRow.FullName, tokenRow.Email)
+		if msg != "" {
+			res.SetField("password", msg)
+		}
+	}
+
+	if res.HasErrors() {
+		return web.RenderStatus(
+			c,
+			http.StatusUnprocessableEntity,
+			pages.ResetPassword(pages.ResetPasswordProps{
+				Token: form.Token,
+				Errs:  res,
+			}),
+		)
+	}
+
+	hash, err := authpkg.HashPassword(form.Password)
+	if err != nil {
+		return echo.NewHTTPError(
+			http.StatusInternalServerError,
+			"Unable to process password update.",
+		)
+	}
+
+	tx, err := h.deps.Pool.Begin(ctx)
+	if err != nil {
+		return echo.NewHTTPError(
+			http.StatusInternalServerError,
+			"Unable to start password reset transaction.",
+		)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+[[- if .WithTenantRLS]]
+
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.bypass_rls', 'on', true)"); err != nil {
+		return echo.NewHTTPError(
+			http.StatusInternalServerError,
+			"Unable to configure audit context.",
+		)
+	}
+[[- end]]
+
+	qtx := h.deps.Users.WithTx(tx)
+	if _, err := qtx.ConsumeAuthToken(ctx, database.ConsumeAuthTokenParams{
+		TokenHash: tokenHash,
+		Purpose:   authpkg.TokenPurposePasswordReset,
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return web.RenderStatus(
+				c,
+				http.StatusGone,
+				pages.ResetPassword(pages.ResetPasswordProps{
+					Error: "This password reset link has already been used or expired. Please request a new one.",
+				}),
+			)
+		}
+
+		return echo.NewHTTPError(
+			http.StatusInternalServerError,
+			"Unable to complete password reset.",
+		)
+	}
+
+	if err := qtx.UpdateUserPassword(ctx, database.UpdateUserPasswordParams{
+		ID:           tokenRow.UserID,
+		PasswordHash: hash,
+	}); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Unable to update password.")
+	}
+
+	if err := qtx.DeleteUserSessions(ctx, tokenRow.UserID); err != nil {
+		return echo.NewHTTPError(
+			http.StatusInternalServerError,
+			"Unable to revoke existing sessions.",
+		)
+	}
+
+	if auditID, idErr := ids.NewAuditLog(); idErr == nil {
+		_, _ = qtx.CreateAuditLog(ctx, database.CreateAuditLogParams{
+			ID:         auditID,
+			ActorID:    pgtype.Text{String: tokenRow.UserID, Valid: true},
+			Action:     "auth.password_reset_completed",
+			TargetType: "user",
+			TargetID:   tokenRow.UserID,
+			IPAddress:  c.RealIP(),
+			Metadata:   []byte(`{}`),
+		})
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Unable to save new password.")
+	}
+[[- if .WithEmail]]
+
+	if h.deps.Mailer != nil {
+		loginURL := strings.TrimRight(h.deps.Config.BaseURL, "/") + "/login"
+
+		body, mErr := h.deps.Mailer.RenderPasswordChanged(tokenRow.FullName, loginURL)
+		if mErr == nil {
+			h.sendTransactionalEmail(
+				ctx,
+				tokenRow.Email,
+				tokenRow.FullName,
+				"Your [[.Name]] password was changed",
+				body,
+			)
+		}
+	}
+[[- end]]
+
+	return web.Render(c, pages.ResetPassword(pages.ResetPasswordProps{
+		Success: "Your password has been updated and all older sessions were signed out. You can sign in now.",
+	}))
+}
+
+func (h *Handler) recordAudit(
+	ctx context.Context,
+	actorID, action, targetType, targetID, ip string,
+) {
+	auditID, err := ids.NewAuditLog()
+	if err != nil {
+		return
+	}
+
+	params := database.CreateAuditLogParams{
+		ID:         auditID,
+		ActorID:    pgtype.Text{String: actorID, Valid: actorID != ""},
+		Action:     action,
+		TargetType: targetType,
+		TargetID:   targetID,
+		IPAddress:  ip,
+		Metadata:   []byte(`{}`),
+	}
+[[- if .WithTenantRLS]]
+
+	if h.deps.TenantDB != nil && actorID != "" {
+		_ = h.deps.TenantDB.WithAdminBypassTx(
+			ctx,
+			actorID,
+			func(q *database.Queries, _ pgx.Tx) error {
+				_, qErr := q.CreateAuditLog(ctx, params)
+				return qErr
+			},
+		)
+
+		return
+	}
+[[- end]]
+
+	_, _ = h.deps.Users.CreateAuditLog(ctx, params)
+}

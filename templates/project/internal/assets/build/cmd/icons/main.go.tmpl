@@ -1,0 +1,23 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"[[.ModulePath]]/internal/assets/build"
+)
+
+func main() {
+	root := flag.String("root", ".", "Repository root containing node_modules and ui/components")
+
+	flag.Parse()
+
+	n, err := build.GenerateHugeIconsTempl(*root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("generated %d HugeIcons into ui/components/icons.templ\n", n)
+}

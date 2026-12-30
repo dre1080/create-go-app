@@ -1,0 +1,64 @@
+package middleware
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+
+	"github.com/getsentry/sentry-go"
+	"github.com/labstack/echo/v5"
+)
+
+// SlogRecovery recovers from handler panics, logs stack traces via slog, and delegates to HTTPErrorHandler.
+func SlogRecovery() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.ErrorContext(
+						c.Request().Context(),
+						"panic recovered in HTTP handler",
+						"error", fmt.Sprintf("%v", r),
+						"request_id", c.Response().Header().Get(echo.HeaderXRequestID),
+						"path", c.Request().URL.Path,
+						"method", c.Request().Method,
+						"stack", string(debug.Stack()),
+					)
+
+					err := fmt.Errorf("internal server error: %v", r)
+					if handler := c.Echo().HTTPErrorHandler; handler != nil {
+						handler(c, err)
+					} else {
+						_ = c.String(http.StatusInternalServerError, "Internal Server Error")
+					}
+				}
+			}()
+
+			return next(c)
+		}
+	}
+}
+
+// SafeGo launches a goroutine guarded by panic recovery and optional Sentry capture.
+func SafeGo(name string, fn func()) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				stack := string(debug.Stack())
+				slog.Error(
+					"panic recovered in goroutine",
+					"worker",
+					name,
+					"error",
+					fmt.Sprintf("%v", r),
+					"stack",
+					stack,
+				)
+				sentry.CaptureException(fmt.Errorf("goroutine %s panicked: %v", name, r))
+			}
+		}()
+
+		fn()
+	}()
+}
