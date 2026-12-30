@@ -1,7 +1,5 @@
 # create-go-app
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/dre1080/create-go-app.svg)](https://pkg.go.dev/github.com/dre1080/create-go-app)
-
 Interactive Go 1.27+ full-stack project generator powered by embedded templates (`//go:embed`) and a guided `charm.land/huh/v2` + `lipgloss/v2` CLI wizard.
 
 Scaffolds production-ready, vertical-slice web applications built on **Echo v5**, **Templ**, **Datastar v1**, **DaisyUI v5**, **Tailwind CSS v4**, **PostgreSQL 18 (`pgvector`)**, **sqlc**, **Goose v3**, **Go programmatic esbuild**, and **Air** live reload.
