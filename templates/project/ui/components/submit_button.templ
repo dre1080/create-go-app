@@ -1,14 +1,19 @@
 package components
 
 type SubmitButtonProps struct {
-	Label     string
-	BusyLabel string
-	Class     string
+	Label         string
+	BusyLabel     string
+	Class         string
+	PendingSignal string
 }
 
 templ SubmitButton(p SubmitButtonProps) {
 	<button
 		type="submit"
+		if p.PendingSignal != "" {
+			data-attr:disabled={ "$" + p.PendingSignal }
+			data-attr:data-loading={ "$" + p.PendingSignal + " ? 'true' : null" }
+		}
 		class={ "btn btn-primary w-full " + p.Class }
 	>
 		<span class="submit-idle">{ p.Label }</span>

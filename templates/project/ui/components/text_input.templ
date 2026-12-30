@@ -1,5 +1,7 @@
 package components
 
+import "encoding/json/v2"
+
 type TextInputProps struct {
 	ID           string
 	Name         string
@@ -9,10 +11,25 @@ type TextInputProps struct {
 	Error        string
 	Required     bool
 	Autocomplete string
+	Signal       string
+}
+
+func textInputSignals(signal, value string) string {
+	raw, err := json.Marshal(map[string]string{signal: value})
+	if err != nil {
+		return "{}"
+	}
+
+	return string(raw)
 }
 
 templ TextInput(p TextInputProps) {
-	<fieldset class="fieldset w-full space-y-1.5">
+	<fieldset
+		class="fieldset w-full"
+		if p.Signal != "" {
+			data-signals={ textInputSignals(p.Signal, p.Value) }
+		}
+	>
 		if p.Label != "" {
 			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
 				<label for={ p.ID }>{ p.Label }</label>
@@ -29,6 +46,9 @@ templ TextInput(p TextInputProps) {
 			placeholder={ p.Placeholder }
 			if p.Autocomplete != "" {
 				autocomplete={ p.Autocomplete }
+			}
+			if p.Signal != "" {
+				data-bind={ p.Signal }
 			}
 			required?={ p.Required }
 			class={ "input w-full bg-base-100 text-sm text-base-content placeholder:text-base-content/40 " + map[bool]string{true: "input-error border-error", false: ""}[p.Error != ""] }

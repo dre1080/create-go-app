@@ -1,0 +1,36 @@
+package validator_test
+
+import (
+	"testing"
+
+	"[[.ModulePath]]/internal/validator"
+)
+
+type sampleForm struct {
+	FullName string `form:"full_name" label:"Full name"     validate:"required,min=2"`
+	Email    string `form:"email"     label:"Email address" validate:"required,work_email"`
+}
+
+func TestValidateFormFriendlyMessages(t *testing.T) {
+	t.Parallel()
+
+	res := validator.ValidateForm(sampleForm{
+		FullName: "A",
+		Email:    "burner@mailinator.com",
+	})
+	if !res.HasErrors() {
+		t.Fatal("expected validation errors")
+	}
+
+	if res.Field("full_name") == "" {
+		t.Fatal("expected full_name field error")
+	}
+
+	if res.Field("email") == "" {
+		t.Fatal("expected email field error for disposable domain")
+	}
+
+	if res.Summary == "" {
+		t.Fatal("expected top-level summary populated")
+	}
+}

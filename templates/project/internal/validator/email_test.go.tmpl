@@ -1,0 +1,31 @@
+package validator_test
+
+import (
+	"testing"
+
+	"[[.ModulePath]]/internal/validator"
+)
+
+func TestInspectEmailSyntaxMiscChecks(t *testing.T) {
+	t.Parallel()
+
+	disp := validator.InspectEmailSyntax("burner@mailinator.com")
+	if disp.Valid || !disp.Disposable || disp.Error == "" {
+		t.Fatalf("expected disposable email rejected, got %+v", disp)
+	}
+
+	role := validator.InspectEmailSyntax("admin@gmail.com")
+	if !role.Valid || !role.Free || !role.RoleAccount {
+		t.Fatalf("expected valid free role account flags, got %+v", role)
+	}
+
+	typo := validator.InspectEmailSyntax("jane@gmail.con")
+	if !typo.Valid || typo.Suggestion == "" {
+		t.Fatalf("expected suggestion for gmail.con typo, got %+v", typo)
+	}
+
+	bad := validator.InspectEmailSyntax("not-an-email")
+	if bad.Valid || bad.Error == "" {
+		t.Fatalf("expected invalid syntax rejected, got %+v", bad)
+	}
+}

@@ -1,0 +1,87 @@
+package datastar_test
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/datastar"
+)
+
+func serve(app *echo.Echo, req *http.Request) *http.Response {
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+
+	return rec.Result()
+}
+
+func TestAdaptSkipsViewTransitionsOn422AndUsesThemOn200(t *testing.T) {
+	t.Parallel()
+
+	app := echo.New()
+	app.Use(datastar.Adapt)
+	app.POST("/ok", func(c *echo.Context) error {
+		c.Response().Header().Set(echo.HeaderContentType, echo.MIMETextHTMLCharsetUTF8)
+		return c.String(http.StatusOK, `<html><body><main><p>Saved</p></main></body></html>`)
+	})
+	app.POST("/invalid", func(c *echo.Context) error {
+		c.Response().Header().Set(echo.HeaderContentType, echo.MIMETextHTMLCharsetUTF8)
+		return c.String(
+			http.StatusUnprocessableEntity,
+			`<html><body><main><p>Field error</p></main></body></html>`,
+		)
+	})
+	app.POST("/boom", func(c *echo.Context) error {
+		c.Response().Header().Set(echo.HeaderContentType, echo.MIMETextHTMLCharsetUTF8)
+		return c.String(
+			http.StatusInternalServerError,
+			`<html><body><main>Server Error</main></body></html>`,
+		)
+	})
+
+	req200 := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/ok", http.NoBody)
+	req200.Header.Set("Datastar-Request", "true")
+	resp200 := serve(app, req200)
+	defer resp200.Body.Close()
+
+	body200, err := io.ReadAll(resp200.Body)
+	if err != nil {
+		t.Fatalf("read 200 body: %v", err)
+	}
+
+	if resp200.StatusCode != http.StatusOK || !strings.Contains(string(body200), "useViewTransition true") {
+		t.Fatalf("expected 200 SSE with useViewTransition true, got status=%d body:\n%s", resp200.StatusCode, string(body200))
+	}
+
+	req422 := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/invalid", http.NoBody)
+	req422.Header.Set("Datastar-Request", "true")
+	resp422 := serve(app, req422)
+	defer resp422.Body.Close()
+
+	body422, err := io.ReadAll(resp422.Body)
+	if err != nil {
+		t.Fatalf("read 422 body: %v", err)
+	}
+
+	if resp422.StatusCode != http.StatusOK || !strings.Contains(string(body422), "Field error") {
+		t.Fatalf("expected 422 converted to 200 SSE, got status=%d body:\n%s", resp422.StatusCode, string(body422))
+	}
+
+	if strings.Contains(string(body422), "useViewTransition") {
+		t.Fatalf("expected 422 validation morph to omit useViewTransition, got:\n%s", string(body422))
+	}
+
+	req500 := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/boom", http.NoBody)
+	req500.Header.Set("Datastar-Request", "true")
+	resp500 := serve(app, req500)
+	defer resp500.Body.Close()
+
+	if resp500.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 preserved, got %d", resp500.StatusCode)
+	}
+}

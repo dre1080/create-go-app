@@ -12,70 +12,132 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-var (
-	syntaxVerifier = emailverifier.NewVerifier().EnableDomainSuggest()
-	mxCacheMu      sync.RWMutex
-	mxCache        = map[string]mxCacheEntry{}
-	mxFlight       singleflight.Group
-
-	knownDisposableDomains = map[string]struct{}{
-		"tempmail.com":      {},
-		"temp-mail.org":     {},
-		"guerrillamail.com": {},
-		"mailinator.com":    {},
-		"10minutemail.com":  {},
-		"yopmail.com":       {},
-		"trashmail.com":     {},
-		"throwawaymail.com": {},
-		"sharklasers.com":   {},
-		"dispostable.com":   {},
-		"getnada.com":       {},
-	}
-)
+// EmailAnalysis holds structured syntax, misc (DEA/free/role/suggestion), and MX results.
+type EmailAnalysis struct {
+	Email       string
+	Username    string
+	Domain      string
+	Valid       bool
+	Disposable  bool
+	Free        bool
+	RoleAccount bool
+	HasMX       bool
+	Suggestion  string
+	Error       string
+}
 
 type mxCacheEntry struct {
 	valid     bool
 	expiresAt time.Time
 }
 
-const maxMXCacheEntries = 4096
+const (
+	maxMXCacheEntries = 4096
+	dnsLookupTimeout  = 2 * time.Second
+)
+
+var (
+	mxCacheMu sync.RWMutex
+	mxCache   = map[string]mxCacheEntry{}
+	mxFlight  singleflight.Group
+
+	extraDisposableDomains = []string{
+		"tempmail.com",
+		"temp-mail.org",
+		"guerrillamail.com",
+		"mailinator.com",
+		"10minutemail.com",
+		"yopmail.com",
+		"trashmail.com",
+		"throwawaymail.com",
+		"sharklasers.com",
+		"dispostable.com",
+		"getnada.com",
+	}
+
+	syntaxVerifier = emailverifier.NewVerifier().
+			EnableDomainSuggest().
+			AddDisposableDomains(extraDisposableDomains).
+			Resolver(newBoundedDNSResolver(""))
+)
+
+// newBoundedDNSResolver returns a pure-Go *net.Resolver enforcing dnsLookupTimeout on both
+// dial and DNS packet I/O (because email-verifier.CheckMX calls LookupMX with context.Background).
+// When customServer is empty, Go passes the OS-configured nameserver address to Dial.
+func newBoundedDNSResolver(customServer string) *net.Resolver {
+	dialer := &net.Dialer{Timeout: dnsLookupTimeout}
+	target := strings.TrimSpace(customServer)
+
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if target != "" {
+				address = target
+			}
+
+			conn, err := dialer.DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+
+			_ = conn.SetDeadline(time.Now().Add(dnsLookupTimeout))
+
+			return conn, nil
+		},
+	}
+}
+
+// InspectEmailSyntax runs zero-network syntax, disposable (DEA), free-provider, role-account,
+// and typo-suggestion checks via email-verifier. Safe for debounced Datastar SSE keystrokes.
+func InspectEmailSyntax(email string) EmailAnalysis {
+	cleaned := strings.TrimSpace(strings.ToLower(email))
+	if cleaned == "" {
+		return EmailAnalysis{Error: "Please enter your email address."}
+	}
+
+	syntax := syntaxVerifier.ParseAddress(cleaned)
+	if !syntax.Valid || syntax.Domain == "" {
+		return EmailAnalysis{
+			Email: cleaned,
+			Error: "Please enter a valid email address (for example, name@company.com).",
+		}
+	}
+
+	res := EmailAnalysis{
+		Email:       cleaned,
+		Username:    syntax.Username,
+		Domain:      syntax.Domain,
+		Disposable:  syntaxVerifier.IsDisposable(syntax.Domain),
+		Free:        syntaxVerifier.IsFreeDomain(syntax.Domain),
+		RoleAccount: syntaxVerifier.IsRoleAccount(syntax.Username),
+		Suggestion:  syntaxVerifier.SuggestDomain(syntax.Domain),
+	}
+	if res.Disposable {
+		res.Error = "Temporary or disposable email addresses are not supported."
+		return res
+	}
+
+	res.Valid = true
+
+	return res
+}
 
 // ValidateEmailSyntax checks syntax and blocks disposable domains synchronously
 // with zero network DNS calls (safe for debounced Datastar SSE keystrokes).
 func ValidateEmailSyntax(email string) (bool, string) {
-	email = strings.TrimSpace(strings.ToLower(email))
-	if email == "" {
-		return false, "Please enter your email address."
-	}
-
-	syntax := syntaxVerifier.ParseAddress(email)
-	if !syntax.Valid {
-		return false, "Please enter a valid email address (for example, name@company.com)."
-	}
-
-	if _, blocked := knownDisposableDomains[syntax.Domain]; blocked ||
-		syntaxVerifier.IsDisposable(syntax.Domain) {
-		return false, "Temporary or disposable email addresses are not supported."
-	}
-
-	return true, ""
+	analysis := InspectEmailSyntax(email)
+	return analysis.Valid, analysis.Error
 }
 
 // ValidateEmailAddress verifies syntax, disposable status, and cached DNS MX records
-// using singleflight with a bounded 2-second timeout.
+// via email-verifier.CheckMX using singleflight with a bounded 2-second resolver timeout.
 func ValidateEmailAddress(email string) (bool, string) {
-	email = strings.TrimSpace(strings.ToLower(email))
-
-	ok, msg := ValidateEmailSyntax(email)
-	if !ok {
-		return false, msg
+	analysis := InspectEmailSyntax(email)
+	if !analysis.Valid {
+		return false, analysis.Error
 	}
 
-	_, domain, found := strings.Cut(email, "@")
-	if !found || domain == "" {
-		return false, "Please enter a valid email address."
-	}
-
+	domain := analysis.Domain
 	if hasMX, cached := lookupMXCache(domain); cached {
 		if !hasMX {
 			return false, "We could not verify mail delivery for that domain. Please double-check the spelling."
@@ -84,11 +146,8 @@ func ValidateEmailAddress(email string) (bool, string) {
 		return true, ""
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
 	res, _, _ := mxFlight.Do(domain, func() (any, error) {
-		records, err := net.DefaultResolver.LookupMX(ctx, domain)
+		mx, err := syntaxVerifier.CheckMX(domain)
 		if err != nil {
 			var dnsErr *net.DNSError
 			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
@@ -99,7 +158,7 @@ func ValidateEmailAddress(email string) (bool, string) {
 			return true, nil
 		}
 
-		hasMX := len(records) > 0
+		hasMX := mx != nil && mx.HasMXRecord
 		if hasMX {
 			storeMXCache(domain, true, 10*time.Minute)
 		} else {

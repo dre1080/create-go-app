@@ -79,8 +79,9 @@ func (h *Handler) Login(c *echo.Context) error {
 		authpkg.DummyCheckPassword(ctx, form.Password)
 
 		if errors.Is(err, pgx.ErrNoRows) {
-			res := &validator.ValidationResult{}
-			res.SetField("email", "Invalid email or password.")
+			res := &validator.ValidationResult{
+				Summary: "We couldn't find an account matching that email and password. Please double-check your details or reset your password.",
+			}
 
 			return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Login(form.Email, res))
 		}
@@ -90,8 +91,9 @@ func (h *Handler) Login(c *echo.Context) error {
 
 	ok, err := authpkg.CheckPasswordContext(ctx, form.Password, user.PasswordHash)
 	if err != nil || !ok {
-		res := &validator.ValidationResult{}
-		res.SetField("email", "Invalid email or password.")
+		res := &validator.ValidationResult{
+			Summary: "We couldn't find an account matching that email and password. Please double-check your details or reset your password.",
+		}
 
 		return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Login(form.Email, res))
 	}
@@ -105,11 +107,9 @@ func (h *Handler) Login(c *echo.Context) error {
 			h.deps.Config.AccountGracePeriod,
 		)
 		if time.Now().UTC().After(purgeAt) {
-			res := &validator.ValidationResult{}
-			res.SetField(
-				"email",
-				"This account's recovery period has ended and it is scheduled for permanent closure.",
-			)
+			res := &validator.ValidationResult{
+				Summary: "This account's recovery period has ended and it is scheduled for permanent closure.",
+			}
 
 			return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.Login(form.Email, res))
 		}

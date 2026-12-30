@@ -9,11 +9,11 @@ Scaffolds production-ready, vertical-slice web applications built on **Echo v5**
 | Layer | Technology |
 | --- | --- |
 | **HTTP & Routing** | Echo v5 (`github.com/labstack/echo/v5`), structured `slog` logging, CSRF, CSP nonces (+ CDN origin), PG-backed rate limiting |
-| **UI & Reactivity** | Templ, Datastar v1 (`@starfederation/datastar/bundles/datastar.js` + `datastar-go`), Native CSS MPA View Transitions + Speculation Rules, DaisyUI v5 dark-first Vercel monochrome theme (`app-dark` default / `app-light` toggle), Tailwind CSS v4, CSS Grid `@starting-style` animated form feedback, sideways helmet SVG mark + B&W mascot, HugeIcons |
+| **UI & Reactivity** | Templ, Datastar v1 (`@starfederation/datastar/bundles/datastar.js` + `datastar-go`, skipping View Transitions on HTTP `422`), Native CSS MPA View Transitions + Speculation Rules, DaisyUI v5 dark-first Vercel monochrome theme (`app-dark` default / `app-light` toggle), Tailwind CSS v4, `display: none` + `allow-discrete` `.feedback-collapse` & `@keyframes feedback-enter` animated feedback, `ErrorSummary` with `#field-id` jump focus, sideways helmet SVG mark + B&W mascot, HugeIcons |
 | **Asset Pipeline** | Pure-Go esbuild (`internal/assets/build`), Tailwind CLI plugin, WebP conversion via `ffmpeg`, content-hashed `manifest.json`, embedded or CDN serving, Air `:7331 -> :<port>` proxy |
 | **Database** | PostgreSQL 18 (`pgvector/pgvector:pg18`), `pgx/v5`, `sqlc` (DDL-driven), Goose v3 advisory-locked zero-padded migrations, K-sortable TypeID PKs (`usr_`, `ses_`, `org_`, `tok_`, `idnt_`, `aud_`, `emb_`, `rlm_`) |
 | **Validation & Inputs** | `AfterShip/email-verifier` + singleflight MX cache + `mailcheck` typo suggestions, `nyaruka/phonenumbers`, `biter777/countries`, `trustelem/zxcvbn`, `go-playground/validator/v10`, reusable Templ form inputs |
-| **Dev & Quality** | Reusable Dev Testcontainers (PG18, optional Mailpit & MinIO), `golangci-lint` v2 + `nilaway` + `govulncheck`, ESLint 10 (`eslint-plugin-templ` + `eslint-plugin-better-tailwindcss`), GitHub Actions CI |
+| **Dev & Quality** | Reusable Dev Testcontainers (PG18, optional Mailpit & MinIO), generated unit tests (`internal/datastar/response_test.go`, `internal/validator/{email,forms}_test.go`), `golangci-lint` v2 + `nilaway` + `govulncheck`, ESLint 10 (`eslint-plugin-templ` + `eslint-plugin-better-tailwindcss`), GitHub Actions CI |
 
 ## Optional Feature Modules
 

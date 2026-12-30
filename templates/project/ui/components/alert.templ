@@ -1,16 +1,62 @@
 package components
 
+// FormErrorItem describes a clickable validation entry inside a top-of-form ErrorSummary.
+type FormErrorItem struct {
+	FieldID string
+	Label   string
+	Message string
+}
+
 templ Alert(variant, message string) {
 	if message != "" {
 		<div
-			role="alert"
-			class={ "alert feedback-enter rounded-xl border text-sm font-medium " + map[string]string{
+			role={ map[bool]string{true: "alert", false: "status"}[variant == "error" || variant == "warning"] }
+			if variant == "error" {
+				tabindex="-1"
+				data-error-summary
+			}
+			class={ "feedback-enter alert rounded-xl border text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-error/40 " + map[string]string{
 				"success": "alert-success border-success/30",
 				"error":   "alert-error border-error/30",
 				"warning": "alert-warning border-warning/30",
 			}[variant] }
 		>
 			<span>{ message }</span>
+		</div>
+	}
+}
+
+templ ErrorSummary(heading string, items []FormErrorItem) {
+	if len(items) > 0 {
+		<div
+			role="alert"
+			tabindex="-1"
+			data-error-summary
+			class="feedback-enter space-y-2 rounded-xl border border-error/30 bg-error/10 p-4 text-xs text-error focus:outline-none focus-visible:ring-2 focus-visible:ring-error/40"
+		>
+			<p class="font-bold">
+				if heading != "" {
+					{ heading }
+				} else {
+					Please review the highlighted fields below:
+				}
+			</p>
+			<ul class="list-disc space-y-1 pl-5 font-medium">
+				for _, item := range items {
+					<li>
+						if item.FieldID != "" {
+							<a href={ templ.SafeURL("#" + item.FieldID) } class="underline underline-offset-2">
+								if item.Label != "" {
+									<strong class="font-bold">{ item.Label }:</strong>{ " " }
+								}
+								{ item.Message }
+							</a>
+						} else {
+							<span>{ item.Message }</span>
+						}
+					</li>
+				}
+			</ul>
 		</div>
 	}
 }

@@ -57,7 +57,7 @@ templ PhoneInput(props PhoneInputProps) {
 	{{ selected, national := resolvePhoneParts(props.DefaultCountry, props.Value) }}
 	{{ p := sanitizeSignalPrefix(props.Name) }}
 	{{ fieldID := "phone-" + strings.ReplaceAll(props.Name, "_", "-") }}
-	<fieldset class="fieldset w-full space-y-1.5">
+	<fieldset class="fieldset w-full">
 		if props.Label != "" {
 			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
 				{ props.Label }

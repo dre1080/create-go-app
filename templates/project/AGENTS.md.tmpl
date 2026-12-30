@@ -128,9 +128,26 @@ Strict codebase rules, design restrictions, and verification steps for humans an
 - **Tailwind v4 CSS authoring (`assets/css/partials/*.css`)**:
   - Wrap custom rules in `@layer base`, `@layer components`, or `@utility`.
   - Compose with `@apply`, native `&` CSS nesting (including nested `@media`), and Tailwind v4 functions (`--alpha()`, `--spacing()`) plus `@theme` tokens (`oklch` / `color-mix`).
-- **Accessible reusable form controls & animated feedback**: Reuse `ui/components/{email_input,phone_input,password_input,combobox,country_select,text_input,submit_button,field_feedback}.templ`. Give every input an `id`/`name`, explicit `<label for={id}>` (never wrap `<input>` + toggle `<button>` inside one `<label>`), and appropriate `autocomplete` attributes. Wrap dynamic errors, Mailcheck hints, SSE validation feedback, and password strength meters in `.feedback-collapse` (CSS Grid `0fr → 1fr` + `@starting-style` + `transition-behavior: allow-discrete`) and use `.strength-bar-fill` / `.feedback-enter` so enter/exit animations stay smooth and honor `prefers-reduced-motion: reduce`.
+- **Accessible reusable form controls & animated feedback**: Reuse `ui/components/{email_input,phone_input,password_input,combobox,country_select,text_input,submit_button,field_feedback,alert}.templ`. Give every input an `id`/`name`, explicit `<label for={id}>` (never wrap `<input>` + toggle `<button>` inside one `<label>`), and appropriate `autocomplete` attributes. Wrap dynamic errors, Mailcheck hints, SSE validation feedback, and password strength meters in `.feedback-collapse` (`display: none` when closed with `transition: display 220ms allow-discrete` + `@starting-style` so closed slots add 0px gap; never stack `space-y-*` on DaisyUI `.fieldset`) and use `.strength-bar-fill` / `@keyframes feedback-enter` so enter/exit animations stay smooth and honor `prefers-reduced-motion: reduce`. Omit View Transitions on HTTP `422` Datastar validation morphs.
 - **Brand mark & mascot**: Use bare `@components.BrandMark` (monochrome sideways maintenance helmet SVG using `currentColor`, no button/card wrapper) in navbar/sidebar/auth headers and keep hero/email mascot monochrome B&W so it fits both `app-dark` and `app-light`.
 - **No card hero**: Keep homepage hero open directly on the page canvas (`bg-base-100`).
+
+#### Form Error Display Rules
+
+- **Inline Errors (below the specific input, `.feedback-collapse`):**
+  - **Format & syntax rules:** Validate malformed emails, invalid phones, or weak passwords on **`onBlur`** (after leaving the field) — never harass on the first keystroke before blur.
+  - **Required fields:** Highlight skipped required inputs on **`onBlur`** before the user moves too far down the form.
+  - **Immediate recovery:** Clear the inline error on **`onInput`** as soon as the user types a valid correction.
+- **Top-of-Form Alerts & Error Summaries (in document flow, never floating toasts):**
+  - **Post-submission summaries (`@components.ErrorSummary`):** On multi-field / long forms, render a top-of-form `role="alert" tabindex="-1" data-error-summary` summary listing errors with clickable `<a href="#field-id">` jump links that scroll to and focus each broken input.
+  - **Form-wide / server errors (`@components.Alert("error", ...)`):** Render auth failures (`"We couldn't find an account matching that email and password..."`), Turnstile challenges, network timeouts, or API/payment errors strictly in the top alert banner (never misattributed to a single field).
+  - **Screen reader accessibility:** Shift keyboard focus automatically to `[data-error-summary]` after a failed submission / `422` morph (`focusErrorSummary()`), and keep all error/feedback copy warm, human-friendly, and actionable.
+
+| Error Type | Best Placement | When to Trigger |
+| --- | --- | --- |
+| Field formatting / missing input | Inline (directly under the field) | When leaving the field (`onBlur`), recover immediately on `onInput` |
+| Multiple errors on a long form | Top Alert Summary (`ErrorSummary`) + Inline | On form submission (`onSubmit` / `422`) |
+| Auth, server, or API failures | Top Alert Banner (`Alert`) | On form submission (`onSubmit` / `422`) |
 
 #### DON'T:
 - **NEVER attach `data-on:submit` to native HTML `<form method="POST">` elements**: Datastar v1.0.5 unconditionally calls `evt.preventDefault()` on `HTMLFormElement` `data-on:submit`, silently blocking real form submission.

@@ -84,10 +84,19 @@ func emailMailcheckExpr(sig string) string {
 	)
 }
 
+func emailBlurHandler(sig, validateURL, feedbackID string) string {
+	mc := emailMailcheckExpr(sig)
+	if validateURL != "" {
+		return mc + "; if ($" + sig + ".trim() !== '') { " + emailPostExpr(sig, validateURL, feedbackID) + " }"
+	}
+
+	return mc
+}
+
 func emailInputHandler(sig, validateURL, feedbackID string) string {
 	mc := emailMailcheckExpr(sig)
 	if validateURL != "" {
-		return mc + "; " + emailPostExpr(sig, validateURL, feedbackID)
+		return mc + "; if ($" + sig + ".trim() === '' || /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test($" + sig + ".trim())) { " + emailPostExpr(sig, validateURL, feedbackID) + " }"
 	}
 
 	return mc
@@ -103,7 +112,7 @@ func emailAcceptHandler(sig, validateURL, feedbackID string) string {
 }
 
 templ EmailInput(props EmailInputProps) {
-	<fieldset class="fieldset w-full space-y-1.5" data-signals={ emailDataSignals(props) }>
+	<fieldset class="fieldset w-full" data-signals={ emailDataSignals(props) }>
 		if props.Label != "" {
 			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
 				if props.ID != "" {
@@ -128,7 +137,7 @@ templ EmailInput(props EmailInputProps) {
 			inputmode="email"
 			required?={ props.Required }
 			data-bind={ emailSignalName(props.Signal) }
-			data-on:blur={ emailMailcheckExpr(emailSignalName(props.Signal)) }
+			data-on:blur={ emailBlurHandler(emailSignalName(props.Signal), props.ValidateURL, emailFeedbackID(props.FeedbackID)) }
 			data-on:input__debounce.350ms={ emailInputHandler(emailSignalName(props.Signal), props.ValidateURL, emailFeedbackID(props.FeedbackID)) }
 			class={ "input w-full bg-base-100 text-sm text-base-content placeholder:text-base-content/40 " + map[bool]string{true: "input-error border-error", false: ""}[props.Error != ""] }
 		/>

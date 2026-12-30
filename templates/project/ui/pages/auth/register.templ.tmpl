@@ -13,6 +13,26 @@ type RegisterValues struct {
 	Country  string
 }
 
+func registerErrorItems(errs *validator.ValidationResult) []components.FormErrorItem {
+	if errs == nil || len(errs.Fields) == 0 {
+		return nil
+	}
+	order := []struct{ key, id, label string }{
+		{"full_name", "register-name", "Full name"},
+		{"email", "register-email", "Email address"},
+		{"phone", "phone-phone", "Phone number"},
+		{"country", "register-country", "Country"},
+		{"password", "register-password", "Password"},
+	}
+	var items []components.FormErrorItem
+	for _, spec := range order {
+		if msg := errs.Field(spec.key); msg != "" {
+			items = append(items, components.FormErrorItem{FieldID: spec.id, Label: spec.label, Message: msg})
+		}
+	}
+	return items
+}
+
 templ Register(vals RegisterValues, errs *validator.ValidationResult) {
 	@layouts.App("Create account") {
 		<div class="mx-auto max-w-md py-4">
@@ -22,10 +42,19 @@ templ Register(vals RegisterValues, errs *validator.ValidationResult) {
 					<h1 class="font-display text-2xl font-bold text-base-content">Create account</h1>
 					<p class="text-sm text-base-content/70">Get started with [[.Name]].</p>
 				</div>
-				if errs != nil && errs.Summary != "" {
+				if errs != nil && len(errs.Fields) > 0 {
+					@components.ErrorSummary("Please review the highlighted fields below:", registerErrorItems(errs))
+				} else if errs != nil && errs.Summary != "" {
 					@components.Alert("error", errs.Summary)
 				}
-				<form method="POST" action="/register" class="space-y-4">
+				<form
+					method="POST"
+					action="/register"
+					novalidate
+					data-indicator="_registerPending"
+					data-on:submit__prevent="!$_registerPending && @post('/register', {contentType: 'form', retryMaxCount: 0})"
+					class="space-y-4"
+				>
 					@components.TextInput(components.TextInputProps{
 						ID:           "register-name",
 						Name:         "full_name",
@@ -35,6 +64,7 @@ templ Register(vals RegisterValues, errs *validator.ValidationResult) {
 						Autocomplete: "name",
 						Error:        errs.Field("full_name"),
 						Required:     true,
+						Signal:       "fullName",
 					})
 					@components.EmailInput(components.EmailInputProps{
 						ID:          "register-email",
@@ -72,8 +102,9 @@ templ Register(vals RegisterValues, errs *validator.ValidationResult) {
 						Required:     true,
 					})
 					@components.SubmitButton(components.SubmitButtonProps{
-						Label:     "Create account",
-						BusyLabel: "Creating account...",
+						Label:         "Create account",
+						BusyLabel:     "Creating account...",
+						PendingSignal: "_registerPending",
 					})
 				</form>
 				<p class="text-center text-xs text-base-content/70">

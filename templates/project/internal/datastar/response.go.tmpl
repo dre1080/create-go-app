@@ -82,7 +82,7 @@ func adaptCaptured(c *echo.Context, captured *bodyCapture) error {
 
 	copyHeaders(c.Response().Header(), captured.header)
 
-	return Fragment(c, fragment, "main", true)
+	return Fragment(c, fragment, "main", status != http.StatusUnprocessableEntity)
 }
 
 // Fragment writes a finite datastar-patch-elements SSE event, optionally using View Transitions.

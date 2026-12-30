@@ -138,7 +138,7 @@ templ Combobox(p ComboboxProps) {
 		)
 	}}
 	<fieldset
-		class="relative fieldset w-full space-y-1.5"
+		class="relative fieldset w-full"
 		data-signals={ comboboxSignalsJSON(sig, p.Value, initLabel) }
 		data-on:click__outside={ closeExpr }
 		data-on:keydown__window={ fmt.Sprintf("if (evt.key === 'Escape') { %s }", closeExpr) }
