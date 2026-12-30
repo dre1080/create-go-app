@@ -1,5 +1,7 @@
 # create-go-app
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/dre1080/create-go-app.svg)](https://pkg.go.dev/github.com/dre1080/create-go-app)
+
 Interactive Go 1.27+ full-stack project generator powered by embedded templates (`//go:embed`) and a guided `charm.land/huh/v2` + `lipgloss/v2` CLI wizard.
 
 Scaffolds production-ready, vertical-slice web applications built on **Echo v5**, **Templ**, **Datastar v1**, **DaisyUI v5**, **Tailwind CSS v4**, **PostgreSQL 18 (`pgvector`)**, **sqlc**, **Goose v3**, **Go programmatic esbuild**, and **Air** live reload.
@@ -38,22 +40,26 @@ Toggle interactively or pass comma-separated via `--features`:
 ## Prerequisites
 
 - **Go 1.27+**
+- **mise** (optional, manages `go`, `golangci-lint`, and `gotestsum` via `.mise.toml`)
 - **Bun** (JavaScript dependencies, Tailwind v4 CLI, JS unit tests, ESLint)
 - **Docker** (optional, required for automatic local Testcontainers PostgreSQL 18 / Mailpit / MinIO)
 - **ffmpeg** (optional, enables automatic PNG/JPEG → WebP optimization in the asset pipeline)
 - **golangci-lint v2** (optional, for `make lint`)
 
-## Install & Build
+## Install
 
 ```bash
-# Build local binary into bin/create-go-app
-make build
+# Install latest release into $GOPATH/bin
+go install github.com/dre1080/create-go-app/cmd/create-go-app@latest
 
-# Or install directly into $GOPATH/bin
-make install
+# Run the interactive wizard
+create-go-app
+
+# Or run directly without installing
+go run github.com/dre1080/create-go-app/cmd/create-go-app@latest
 ```
 
-## Usage
+## Usage Examples
 
 ### Interactive Wizard
 
@@ -124,13 +130,15 @@ templates/
   project/                # Embedded Go/Templ/SQL/CSS/JS/CI/Deploy templates ([[ ]] delimiters)
 ```
 
-## Contributing to `create-go-app`
+## Development
 
 ```bash
+make setup    # Install mise tools (go, golangci-lint, gotestsum) and tidy modules
+make build    # Compile bin/create-go-app
+make install  # Install local build into $GOPATH/bin
 make test     # Run race-enabled generator unit & matrix tests
 make lint     # Run golangci-lint v2
 make fix      # Auto-fix and format Go sources
-make build    # Compile bin/create-go-app
 ```
 
 See [AGENTS.md](AGENTS.md) for template authoring rules, delimiter conventions, and end-to-end verification checklists.
