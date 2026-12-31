@@ -164,12 +164,12 @@ ui/
 Generated projects include a local gitignored `.env` pre-filled from `.env.example`[[if .WithAuth]] (including `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_NAME`, and `SUPER_ADMIN_PASSWORD` when auto-generated — `.env.example` stays empty and safe to commit)[[end]]. `APP_ENV` defaults to `production` (fail-closed) when unset — `staging` and `production` enforce non-default `SESSION_SECRET_KEY` (≥32 bytes), explicit `DATABASE_URL`, and public HTTPS `BASE_URL` (plus HTTPS `ASSETS_CDN_URL` when set).
 [[- if .WithKamal]]
 
-## Deployment (Kamal v2 + Caddy)
+## Deployment (Kamal v2)
 
-Production deploys via GitHub Actions (`.github/workflows/ci.yml`) and Kamal v2 (`config/deploy.yml`, `config/Caddyfile`, multi-stage `Dockerfile`):
+Production deploys via GitHub Actions (`.github/workflows/ci.yml`) and Kamal v2 (`config/deploy.yml`, multi-stage `Dockerfile`):
 
 1. Configure repository secrets: `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS`, `KAMAL_SECRETS` (and optional `DOCKER_USERNAME` / `DOCKER_PASSWORD`).
-2. Update server IPs and registry settings in `config/deploy.yml` and domain in `config/Caddyfile`.
+2. Update server IPs, registry settings, and domain in `config/deploy.yml`. TLS is configured via `proxy.ssl` (`true` for automatic Let's Encrypt in `kamal-proxy`, `false` when behind Cloudflare or another TLS proxy).
 3. Push to `main` — CI runs tests, codegen drift check, linters, NilAway, `govulncheck`, and deploys via `kamal deploy`.
 [[- end]]
 

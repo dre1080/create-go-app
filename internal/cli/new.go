@@ -116,7 +116,13 @@ func newCreateCmd() *cobra.Command {
 	f.StringVarP(&cfg.ModulePath, "module", "m", "", "Go module path (e.g. github.com/acme/portal)")
 	f.StringVarP(&cfg.OutputDir, "out", "o", "", "Output directory path")
 	f.IntVarP(&cfg.Port, "port", "p", 3000, "Default Echo v5 HTTP port")
-	f.StringVar(&cfg.Domain, "domain", "", "Production domain for Kamal/Caddy")
+	f.StringVar(&cfg.Domain, "domain", "", "Production domain for Kamal")
+	f.BoolVar(
+		&cfg.KamalSSL,
+		"tls",
+		false,
+		"Enable automatic Let's Encrypt TLS in kamal-proxy (disable behind Cloudflare/external proxy)",
+	)
 	f.StringVar(
 		&cfg.AdminEmail,
 		"admin-email",

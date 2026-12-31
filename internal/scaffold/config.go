@@ -59,6 +59,7 @@ type Config struct {
 	OutputDir  string
 	Port       int
 	Domain     string
+	KamalSSL   bool
 	AssetMode  AssetMode
 
 	WithAuth             bool

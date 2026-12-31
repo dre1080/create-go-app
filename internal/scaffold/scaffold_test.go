@@ -171,6 +171,21 @@ func TestGenerateMatrix(t *testing.T) {
 				"internal/mailer/mailer.go",
 				"internal/sentry/sentry.go",
 				"config/deploy.yml",
+			},
+			mustOmit: []string{
+				"config/Caddyfile",
+			},
+		},
+		{
+			name: "kamal-tls-enabled",
+			configure: func(c *scaffold.Config) {
+				c.ApplyFeatures([]scaffold.Feature{scaffold.FeatureKamal})
+				c.KamalSSL = true
+			},
+			mustExist: []string{
+				"config/deploy.yml",
+			},
+			mustOmit: []string{
 				"config/Caddyfile",
 			},
 		},
@@ -327,6 +342,56 @@ func TestGenerateMatrix(t *testing.T) {
 					t.Errorf(
 						"expected .env to populate auto-generated SUPER_ADMIN_PASSWORD:\n%s",
 						string(localEnv),
+					)
+				}
+
+				deployYML, err := os.ReadFile(filepath.Join(outDir, "config", "deploy.yml"))
+				if err != nil {
+					t.Fatalf("read config/deploy.yml: %v", err)
+				}
+
+				deployStr := string(deployYML)
+				if !strings.Contains(deployStr, "ssl: false\n") {
+					t.Errorf("expected config/deploy.yml to render ssl: false:\n%s", deployStr)
+				}
+
+				if !strings.Contains(deployStr, "forward_headers: true\n") {
+					t.Errorf(
+						"expected config/deploy.yml to render forward_headers: true:\n%s",
+						deployStr,
+					)
+				}
+
+				if strings.Contains(deployStr, "http_port: 8080") {
+					t.Errorf(
+						"expected config/deploy.yml to omit loopback http_port:\n%s",
+						deployStr,
+					)
+				}
+			}
+
+			if tc.name == "kamal-tls-enabled" {
+				deployYML, err := os.ReadFile(filepath.Join(outDir, "config", "deploy.yml"))
+				if err != nil {
+					t.Fatalf("read config/deploy.yml: %v", err)
+				}
+
+				deployStr := string(deployYML)
+				if !strings.Contains(deployStr, "ssl: true\n") {
+					t.Errorf("expected config/deploy.yml to render ssl: true:\n%s", deployStr)
+				}
+
+				if !strings.Contains(deployStr, "forward_headers: false\n") {
+					t.Errorf(
+						"expected config/deploy.yml to render forward_headers: false:\n%s",
+						deployStr,
+					)
+				}
+
+				if strings.Contains(deployStr, "http_port: 8080") {
+					t.Errorf(
+						"expected config/deploy.yml to omit loopback http_port:\n%s",
+						deployStr,
 					)
 				}
 			}

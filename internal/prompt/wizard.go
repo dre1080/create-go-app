@@ -184,7 +184,7 @@ func RunWizard(
 						scaffold.FeatureEmail,
 					),
 					huh.NewOption(
-						"Kamal 2 + Caddy Deploy (config/deploy.yml, Caddyfile, CI deploy job)",
+						"Kamal 2 Deploy (config/deploy.yml, Dockerfile, CI deploy job)",
 						scaffold.FeatureKamal,
 					),
 					huh.NewOption(
@@ -212,8 +212,14 @@ func RunWizard(
 			huh.NewGroup(
 				huh.NewInput().
 					Title("Production domain").
-					Description("Used in config/deploy.yml, Caddyfile, BASE_URL, and default admin email.").
+					Description("Used in config/deploy.yml, BASE_URL, and default admin email.").
 					Value(&cfg.Domain),
+				huh.NewConfirm().
+					Title("Enable automatic TLS in kamal-proxy?").
+					Description("Enable for direct Let's Encrypt HTTPS on :80/:443. Disable if using Cloudflare or another TLS proxy.").
+					Affirmative("Enable TLS").
+					Negative("Disable (behind proxy)").
+					Value(&cfg.KamalSSL),
 			).Title("Step 4/4 — Production Domain"),
 		).WithAccessible(accessible)
 

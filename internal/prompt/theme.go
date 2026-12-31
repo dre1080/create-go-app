@@ -83,6 +83,15 @@ func RenderSummary(cfg scaffold.Config) string {
 		keyStyle.Render("Modules") + valStyle.Render(strings.Join(features, ", ")),
 	}
 
+	if cfg.WithKamal {
+		tlsLabel := "Disabled (behind Cloudflare / external proxy)"
+		if cfg.KamalSSL {
+			tlsLabel = "Enabled (kamal-proxy automatic Let's Encrypt)"
+		}
+
+		lines = append(lines, keyStyle.Render("Kamal TLS")+valStyle.Render(tlsLabel))
+	}
+
 	if cfg.WithAuth {
 		passLabel := "(custom password)"
 		if cfg.AdminPasswordGenerated {

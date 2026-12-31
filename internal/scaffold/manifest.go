@@ -72,7 +72,6 @@ var conditionalRules = []templateRule{
 	{prefix: "internal/storage/", include: func(c Config) bool { return c.WithS3 }},
 	{prefix: "internal/mailer/", include: func(c Config) bool { return c.WithEmail }},
 	{prefix: "config/deploy.yml.tmpl", include: func(c Config) bool { return c.WithKamal }},
-	{prefix: "config/Caddyfile.tmpl", include: func(c Config) bool { return c.WithKamal }},
 	{prefix: "internal/sentry/", include: func(c Config) bool { return c.WithSentry }},
 }
 

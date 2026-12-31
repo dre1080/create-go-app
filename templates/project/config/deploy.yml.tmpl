@@ -10,24 +10,18 @@ servers:
       memory: "1024m"
 
 proxy:
-  ssl: false
+  ssl: [[.KamalSSL]]
   hosts:
     - [[.Domain]]
     - www.[[.Domain]]
   app_port: [[.Port]]
-  forward_headers: true
+  forward_headers: [[if .KamalSSL]]false[[else]]true[[end]]
   buffering:
     requests: false
   healthcheck:
     path: /up
     interval: 2
     timeout: 2
-  run:
-    http_port: 8080
-    https_port: 8443
-    publish: true
-    bind_ips:
-      - "127.0.0.1"
 
 registry:
   server: ghcr.io

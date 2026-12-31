@@ -31,7 +31,7 @@ Toggle interactively or pass comma-separated via `--features`:
 | `jobs` | River transactional PostgreSQL queue + RiverUI mounted at `/admin/system/jobs` | — |
 | `s3` | S3/R2 object storage (`aws-sdk-go-v2`) with MIME allowlist + dev MinIO container | — |
 | `email` | Resend + SMTP mailer + dev Mailpit container | — |
-| `kamal` | Kamal v2 `config/deploy.yml`, `config/Caddyfile`, multi-stage `Dockerfile`, CI deploy job | — |
+| `kamal` | Kamal v2 `config/deploy.yml`, multi-stage `Dockerfile`, CI deploy job (optional `kamal-proxy` auto-TLS) | — |
 | `sentry` | Sentry Echo middleware + goroutine panic capture | — |
 | `turnstile` | Cloudflare Turnstile bot-protection verifier & middleware | — |
 
@@ -104,7 +104,8 @@ create-go-app new --non-interactive \
 | `--module` | `-m` | — | Go module path (`golang.org/x/mod/module` validated) |
 | `--out` | `-o` | `./<slug>` | Target output directory (must be empty or non-existent) |
 | `--port` | `-p` | `3000` | Default Echo v5 HTTP port |
-| `--domain` | — | `<slug>.example.com` | Production domain for Kamal/Caddy and default `FromEmail` |
+| `--domain` | — | `<slug>.example.com` | Production domain for Kamal and default `FromEmail` |
+| `--tls` | — | `false` | Enable automatic Let's Encrypt TLS in `kamal-proxy` (omit/false behind Cloudflare or external proxy) |
 | `--admin-email` | — | `admin@<domain>` | Default `super_admin` account email (seeded on first boot and via `create-admin`) |
 | `--admin-name` | — | `Super Admin` | Default `super_admin` display name |
 | `--admin-password` | — | auto-generated (20 chars) | Default `super_admin` password (leave empty to auto-generate into gitignored `.env`) |
