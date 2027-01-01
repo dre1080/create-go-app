@@ -9,6 +9,7 @@ import (
 	"time"
 
 	emailverifier "github.com/AfterShip/email-verifier"
+	"golang.org/x/net/idna"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -57,34 +58,31 @@ var (
 
 	syntaxVerifier = emailverifier.NewVerifier().
 			EnableDomainSuggest().
-			AddDisposableDomains(extraDisposableDomains).
-			Resolver(newBoundedDNSResolver(""))
+			AddDisposableDomains(extraDisposableDomains)
 )
 
-// newBoundedDNSResolver returns a pure-Go *net.Resolver enforcing dnsLookupTimeout on both
-// dial and DNS packet I/O (because email-verifier.CheckMX calls LookupMX with context.Background).
-// When customServer is empty, Go passes the OS-configured nameserver address to Dial.
-func newBoundedDNSResolver(customServer string) *net.Resolver {
-	dialer := &net.Dialer{Timeout: dnsLookupTimeout}
-	target := strings.TrimSpace(customServer)
-
-	return &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if target != "" {
-				address = target
-			}
-
-			conn, err := dialer.DialContext(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-
-			_ = conn.SetDeadline(time.Now().Add(dnsLookupTimeout))
-
-			return conn, nil
-		},
+// checkMXBounded normalizes IDNs to ASCII and enforces dnsLookupTimeout at the
+// LookupMX context boundary so net.Resolver.exchange cannot override the deadline
+// with its 5-second per-attempt default.
+func checkMXBounded(ctx context.Context, resolver *net.Resolver, domain string) (bool, error) {
+	if resolver == nil {
+		resolver = net.DefaultResolver
 	}
+
+	asciiDomain, err := idna.ToASCII(domain)
+	if err != nil {
+		asciiDomain = domain
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
+	defer cancel()
+
+	mxRecords, err := resolver.LookupMX(lookupCtx, asciiDomain)
+	if err != nil && len(mxRecords) == 0 {
+		return false, err
+	}
+
+	return len(mxRecords) > 0, nil
 }
 
 // InspectEmailSyntax runs zero-network syntax, disposable (DEA), free-provider, role-account,
@@ -130,8 +128,18 @@ func ValidateEmailSyntax(email string) (bool, string) {
 }
 
 // ValidateEmailAddress verifies syntax, disposable status, and cached DNS MX records
-// via email-verifier.CheckMX using singleflight with a bounded 2-second resolver timeout.
+// using singleflight with a hard 2-second context deadline on the underlying MX lookup.
 func ValidateEmailAddress(email string) (bool, string) {
+	return ValidateEmailAddressContext(context.Background(), email)
+}
+
+// ValidateEmailAddressContext verifies syntax, disposable status, and cached DNS MX
+// records while honoring ctx cancellation and enforcing a 2-second lookup timeout.
+func ValidateEmailAddressContext(ctx context.Context, email string) (bool, string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	analysis := InspectEmailSyntax(email)
 	if !analysis.Valid {
 		return false, analysis.Error
@@ -146,8 +154,10 @@ func ValidateEmailAddress(email string) (bool, string) {
 		return true, ""
 	}
 
-	res, _, _ := mxFlight.Do(domain, func() (any, error) {
-		mx, err := syntaxVerifier.CheckMX(domain)
+	// Detach singleflight lookup cancellation from any single caller while still
+	// bounding DNS resolution strictly to dnsLookupTimeout.
+	ch := mxFlight.DoChan(domain, func() (any, error) {
+		hasMX, err := checkMXBounded(context.WithoutCancel(ctx), net.DefaultResolver, domain)
 		if err != nil {
 			var dnsErr *net.DNSError
 			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
@@ -158,7 +168,6 @@ func ValidateEmailAddress(email string) (bool, string) {
 			return true, nil
 		}
 
-		hasMX := mx != nil && mx.HasMXRecord
 		if hasMX {
 			storeMXCache(domain, true, 10*time.Minute)
 		} else {
@@ -168,11 +177,16 @@ func ValidateEmailAddress(email string) (bool, string) {
 		return hasMX, nil
 	})
 
-	if hasMX, ok := res.(bool); ok && !hasMX {
-		return false, "We could not verify mail delivery for that domain. Please double-check the spelling."
-	}
+	select {
+	case <-ctx.Done():
+		return true, ""
+	case res := <-ch:
+		if hasMX, ok := res.Val.(bool); ok && !hasMX {
+			return false, "We could not verify mail delivery for that domain. Please double-check the spelling."
+		}
 
-	return true, ""
+		return true, ""
+	}
 }
 
 func lookupMXCache(domain string) (bool, bool) {

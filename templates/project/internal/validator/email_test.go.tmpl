@@ -1,31 +1,125 @@
-package validator_test
+package validator
 
 import (
+	"context"
+	"net"
 	"testing"
-
-	"[[.ModulePath]]/internal/validator"
+	"time"
 )
 
 func TestInspectEmailSyntaxMiscChecks(t *testing.T) {
 	t.Parallel()
 
-	disp := validator.InspectEmailSyntax("burner@mailinator.com")
+	disp := InspectEmailSyntax("burner@mailinator.com")
 	if disp.Valid || !disp.Disposable || disp.Error == "" {
 		t.Fatalf("expected disposable email rejected, got %+v", disp)
 	}
 
-	role := validator.InspectEmailSyntax("admin@gmail.com")
+	role := InspectEmailSyntax("admin@gmail.com")
 	if !role.Valid || !role.Free || !role.RoleAccount {
 		t.Fatalf("expected valid free role account flags, got %+v", role)
 	}
 
-	typo := validator.InspectEmailSyntax("jane@gmail.con")
+	typo := InspectEmailSyntax("jane@gmail.con")
 	if !typo.Valid || typo.Suggestion == "" {
 		t.Fatalf("expected suggestion for gmail.con typo, got %+v", typo)
 	}
 
-	bad := validator.InspectEmailSyntax("not-an-email")
+	bad := InspectEmailSyntax("not-an-email")
 	if bad.Valid || bad.Error == "" {
 		t.Fatalf("expected invalid syntax rejected, got %+v", bad)
+	}
+}
+
+func newBlackholeDNSResolver(t *testing.T) *net.Resolver {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	udpConn, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp blackhole: %v", err)
+	}
+	t.Cleanup(func() { _ = udpConn.Close() })
+
+	tcpLn, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp blackhole: %v", err)
+	}
+	t.Cleanup(func() { _ = tcpLn.Close() })
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			if _, _, rErr := udpConn.ReadFrom(buf); rErr != nil {
+				return
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			conn, aErr := tcpLn.Accept()
+			if aErr != nil {
+				return
+			}
+
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+	}()
+
+	udpAddr := udpConn.LocalAddr().String()
+	tcpAddr := tcpLn.Addr().String()
+	dialer := &net.Dialer{Timeout: dnsLookupTimeout}
+
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			target := udpAddr
+			if network == "tcp" || network == "tcp4" || network == "tcp6" {
+				target = tcpAddr
+			}
+
+			return dialer.DialContext(ctx, network, target)
+		},
+	}
+}
+
+func TestCheckMXBoundedEnforcesTimeoutOnBlackholeDNS(t *testing.T) {
+	t.Parallel()
+
+	resolver := newBlackholeDNSResolver(t)
+
+	start := time.Now()
+	hasMX, err := checkMXBounded(t.Context(), resolver, "example.com")
+	elapsed := time.Since(start)
+
+	if hasMX || err == nil {
+		t.Fatalf("expected timeout error on blackhole DNS, got hasMX=%v err=%v", hasMX, err)
+	}
+
+	if elapsed < 1800*time.Millisecond || elapsed >= 3500*time.Millisecond {
+		t.Fatalf("expected ~2s bounded timeout, elapsed=%v", elapsed)
+	}
+}
+
+func TestCheckMXBoundedRespectsParentDeadline(t *testing.T) {
+	t.Parallel()
+
+	resolver := newBlackholeDNSResolver(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	hasMX, err := checkMXBounded(ctx, resolver, "example.com")
+	elapsed := time.Since(start)
+
+	if hasMX || err == nil {
+		t.Fatalf("expected deadline error on blackhole DNS, got hasMX=%v err=%v", hasMX, err)
+	}
+
+	if elapsed >= 1*time.Second {
+		t.Fatalf("expected parent deadline honored quickly, elapsed=%v", elapsed)
 	}
 }
