@@ -242,7 +242,7 @@ func (h *Handler) ResetPassword(c *echo.Context) error {
 	if form.Token == "" {
 		return web.RenderStatus(
 			c,
-			http.StatusBadRequest,
+			http.StatusUnprocessableEntity,
 			pages.ResetPassword(pages.ResetPasswordProps{
 				Error: "This password reset link is missing or invalid. Please request a new one.",
 			}),
@@ -259,7 +259,7 @@ func (h *Handler) ResetPassword(c *echo.Context) error {
 		Purpose:   authpkg.TokenPurposePasswordReset,
 	})
 	if err != nil || strings.TrimSpace(tokenRow.PasswordHash) == "" {
-		return web.RenderStatus(c, http.StatusGone, pages.ResetPassword(pages.ResetPasswordProps{
+		return web.RenderStatus(c, http.StatusUnprocessableEntity, pages.ResetPassword(pages.ResetPasswordProps{
 			Error: "This password reset link is invalid or has expired. Please request a new one.",
 		}))
 	}
@@ -274,7 +274,7 @@ func (h *Handler) ResetPassword(c *echo.Context) error {
 		if time.Now().UTC().After(purgeAt) {
 			return web.RenderStatus(
 				c,
-				http.StatusGone,
+				http.StatusUnprocessableEntity,
 				pages.ResetPassword(pages.ResetPasswordProps{
 					Error: "This account's recovery period has ended and it is scheduled for permanent closure.",
 				}),
@@ -336,7 +336,7 @@ func (h *Handler) ResetPassword(c *echo.Context) error {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return web.RenderStatus(
 				c,
-				http.StatusGone,
+				http.StatusUnprocessableEntity,
 				pages.ResetPassword(pages.ResetPasswordProps{
 					Error: "This password reset link has already been used or expired. Please request a new one.",
 				}),

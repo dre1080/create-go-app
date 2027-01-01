@@ -368,6 +368,55 @@ func TestGenerateMatrix(t *testing.T) {
 						deployStr,
 					)
 				}
+
+				emailGo, err := os.ReadFile(
+					filepath.Join(outDir, "internal", "validator", "email.go"),
+				)
+				if err != nil {
+					t.Fatalf("read internal/validator/email.go: %v", err)
+				}
+
+				emailStr := string(emailGo)
+				if !strings.Contains(emailStr, "func ValidateEmailAddressContext(") ||
+					!strings.Contains(emailStr, "func checkMXBounded(") ||
+					strings.Contains(emailStr, "newBoundedDNSResolver") {
+					t.Errorf("unexpected internal/validator/email.go contents:\n%s", emailStr)
+				}
+
+				emailInput, err := os.ReadFile(
+					filepath.Join(outDir, "ui", "components", "email_input.templ"),
+				)
+				if err != nil {
+					t.Fatalf("read ui/components/email_input.templ: %v", err)
+				}
+
+				if !strings.Contains(string(emailInput), "Touched") ||
+					!strings.Contains(string(emailInput), "Validated") {
+					t.Errorf("expected email_input.templ to include Touched/Validated guards")
+				}
+
+				phoneInput, err := os.ReadFile(
+					filepath.Join(outDir, "ui", "components", "phone_input.templ"),
+				)
+				if err != nil {
+					t.Fatalf("read ui/components/phone_input.templ: %v", err)
+				}
+
+				if !strings.Contains(string(phoneInput), "func phoneFieldID(") {
+					t.Errorf("expected phone_input.templ to define phoneFieldID")
+				}
+
+				regPage, err := os.ReadFile(
+					filepath.Join(outDir, "ui", "pages", "auth", "register.templ"),
+				)
+				if err != nil {
+					t.Fatalf("read ui/pages/auth/register.templ: %v", err)
+				}
+
+				if !strings.Contains(string(regPage), `"register-phone"`) ||
+					strings.Contains(string(regPage), `"phone-phone"`) {
+					t.Errorf("expected register.templ to use register-phone instead of phone-phone")
+				}
 			}
 
 			if tc.name == "kamal-tls-enabled" {
