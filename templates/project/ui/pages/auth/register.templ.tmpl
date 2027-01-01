@@ -20,7 +20,7 @@ func registerErrorItems(errs *validator.ValidationResult) []components.FormError
 	order := []struct{ key, id, label string }{
 		{"full_name", "register-name", "Full name"},
 		{"email", "register-email", "Email address"},
-		{"phone", "phone-phone", "Phone number"},
+		{"phone", "register-phone", "Phone number"},
 		{"country", "register-country", "Country"},
 		{"password", "register-password", "Password"},
 	}
@@ -77,6 +77,7 @@ templ Register(vals RegisterValues, errs *validator.ValidationResult) {
 						FeedbackID:  "register-email-feedback",
 					})
 					@components.PhoneInput(components.PhoneInputProps{
+						ID:             "register-phone",
 						Name:           "phone",
 						Label:          "Phone number (optional)",
 						Value:          vals.Phone,

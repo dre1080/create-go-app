@@ -34,10 +34,16 @@ func emailSignalName(s string) string {
 
 func emailDataSignals(props EmailInputProps) string {
 	sig := emailSignalName(props.Signal)
+	validated := ""
+	if props.Error != "" {
+		validated = strings.TrimSpace(props.Value)
+	}
 	raw, err := json.Marshal(map[string]any{
 		sig:                    props.Value,
 		sig + "Suggestion":     "",
 		sig + "SuggestionText": "",
+		sig + "Touched":        props.Error != "",
+		sig + "Validated":      validated,
 	})
 	if err != nil {
 		return "{}"
@@ -87,7 +93,10 @@ func emailMailcheckExpr(sig string) string {
 func emailBlurHandler(sig, validateURL, feedbackID string) string {
 	mc := emailMailcheckExpr(sig)
 	if validateURL != "" {
-		return mc + "; if ($" + sig + ".trim() !== '') { " + emailPostExpr(sig, validateURL, feedbackID) + " }"
+		return fmt.Sprintf(
+			"%s; $%sTouched = true; const _v = $%s.trim(); if (_v !== $%sValidated && (_v !== '' || $%sValidated !== '')) { $%sValidated = _v; %s }",
+			mc, sig, sig, sig, sig, sig, emailPostExpr(sig, validateURL, feedbackID),
+		)
 	}
 
 	return mc
@@ -96,7 +105,10 @@ func emailBlurHandler(sig, validateURL, feedbackID string) string {
 func emailInputHandler(sig, validateURL, feedbackID string) string {
 	mc := emailMailcheckExpr(sig)
 	if validateURL != "" {
-		return mc + "; if ($" + sig + ".trim() === '' || /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test($" + sig + ".trim())) { " + emailPostExpr(sig, validateURL, feedbackID) + " }"
+		return fmt.Sprintf(
+			"%s; if (!$%sTouched) return; const _v = $%s.trim(); if (_v !== $%sValidated && (_v === '' || /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(_v))) { $%sValidated = _v; %s }",
+			mc, sig, sig, sig, sig, emailPostExpr(sig, validateURL, feedbackID),
+		)
 	}
 
 	return mc
@@ -105,7 +117,10 @@ func emailInputHandler(sig, validateURL, feedbackID string) string {
 func emailAcceptHandler(sig, validateURL, feedbackID string) string {
 	accept := fmt.Sprintf("$%s = $%sSuggestion; $%sSuggestion = ''", sig, sig, sig)
 	if validateURL != "" {
-		return accept + "; " + emailPostExpr(sig, validateURL, feedbackID)
+		return fmt.Sprintf(
+			"%s; $%sTouched = true; $%sValidated = $%s.trim(); %s",
+			accept, sig, sig, sig, emailPostExpr(sig, validateURL, feedbackID),
+		)
 	}
 
 	return accept
@@ -136,6 +151,7 @@ templ EmailInput(props EmailInputProps) {
 			autocomplete="email"
 			inputmode="email"
 			required?={ props.Required }
+			aria-invalid?={ props.Error != "" }
 			data-bind={ emailSignalName(props.Signal) }
 			data-on:blur={ emailBlurHandler(emailSignalName(props.Signal), props.ValidateURL, emailFeedbackID(props.FeedbackID)) }
 			data-on:input__debounce.350ms={ emailInputHandler(emailSignalName(props.Signal), props.ValidateURL, emailFeedbackID(props.FeedbackID)) }

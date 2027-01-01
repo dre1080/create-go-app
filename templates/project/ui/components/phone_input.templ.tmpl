@@ -9,12 +9,21 @@ import (
 )
 
 type PhoneInputProps struct {
+	ID             string
 	Name           string
 	Value          string
 	Label          string
 	Error          string
 	Required       bool
 	DefaultCountry string
+}
+
+func phoneFieldID(props PhoneInputProps) string {
+	if props.ID != "" {
+		return props.ID
+	}
+
+	return "phone-" + strings.ReplaceAll(props.Name, "_", "-")
 }
 
 func resolvePhoneParts(defaultCountry, value string) (validator.Country, string) {
@@ -56,11 +65,11 @@ func phoneSignalJSON(p string, selected validator.Country, national string) stri
 templ PhoneInput(props PhoneInputProps) {
 	{{ selected, national := resolvePhoneParts(props.DefaultCountry, props.Value) }}
 	{{ p := sanitizeSignalPrefix(props.Name) }}
-	{{ fieldID := "phone-" + strings.ReplaceAll(props.Name, "_", "-") }}
+	{{ fieldID := phoneFieldID(props) }}
 	<fieldset class="fieldset w-full">
 		if props.Label != "" {
 			<legend class="fieldset-legend py-0 text-xs font-semibold text-base-content/80">
-				{ props.Label }
+				<label for={ fieldID }>{ props.Label }</label>
 				if props.Required {
 					<span class="ml-0.5 text-error">*</span>
 				}
