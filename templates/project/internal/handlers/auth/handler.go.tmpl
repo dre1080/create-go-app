@@ -1,6 +1,9 @@
 package auth
 
 import (
+[[- if .WithTurnstile]]
+	"context"
+[[- end]]
 	"errors"
 	"net/http"
 	"strings"
@@ -19,6 +22,9 @@ import (
 	"[[.ModulePath]]/internal/middleware"
 	"[[.ModulePath]]/internal/rbac"
 	"[[.ModulePath]]/internal/validator"
+[[- if .WithTurnstile]]
+	"[[.ModulePath]]/ui/layouts"
+[[- end]]
 	pages "[[.ModulePath]]/ui/pages/auth"
 )
 
@@ -32,16 +38,39 @@ func New(deps *web.Deps) *Handler { return &Handler{deps: deps} }
 
 // RegisterRoutes mounts authentication and password recovery endpoints.
 func (h *Handler) RegisterRoutes(g *echo.Group) {
+[[- if .WithTurnstile]]
+	turnstileMW := middleware.Turnstile(h.deps.Turnstile)
+	g.GET("/login", h.ShowLogin)
+	g.POST("/login", h.Login, turnstileMW)
+	g.GET("/register", h.ShowRegister)
+	g.POST("/register", h.Register, turnstileMW)
+	g.GET("/forgot-password", h.ShowForgotPassword)
+	g.POST("/forgot-password", h.ForgotPassword, turnstileMW)
+[[- else]]
 	g.GET("/login", h.ShowLogin)
 	g.POST("/login", h.Login)
 	g.GET("/register", h.ShowRegister)
 	g.POST("/register", h.Register)
 	g.GET("/forgot-password", h.ShowForgotPassword)
 	g.POST("/forgot-password", h.ForgotPassword)
+[[- end]]
 	g.GET("/reset-password", h.ShowResetPassword)
 	g.POST("/reset-password", h.ResetPassword)
 	g.POST("/logout", h.Logout)
 }
+[[- if .WithTurnstile]]
+
+func (h *Handler) attachTurnstileContext(c *echo.Context) {
+	if siteKey := strings.TrimSpace(h.deps.Config.Turnstile.SiteKey); siteKey != "" {
+		ctx := context.WithValue(
+			c.Request().Context(),
+			layouts.TurnstileSiteKeyContextKey,
+			siteKey,
+		)
+		c.SetRequest(c.Request().WithContext(ctx))
+	}
+}
+[[- end]]
 
 type loginForm struct {
 	Email    string `form:"email"    label:"Email address" validate:"required,email,max=255"`
@@ -58,6 +87,9 @@ type registerForm struct {
 
 // ShowLogin renders the sign-in form.
 func (h *Handler) ShowLogin(c *echo.Context) error {
+[[- if .WithTurnstile]]
+	h.attachTurnstileContext(c)
+[[- end]]
 	return web.Render(c, pages.Login(c.QueryParam("email"), nil))
 }
 
@@ -184,6 +216,9 @@ func (h *Handler) Login(c *echo.Context) error {
 
 // ShowRegister renders the account registration form.
 func (h *Handler) ShowRegister(c *echo.Context) error {
+[[- if .WithTurnstile]]
+	h.attachTurnstileContext(c)
+[[- end]]
 	return web.Render(c, pages.Register(pages.RegisterValues{}, nil))
 }
 

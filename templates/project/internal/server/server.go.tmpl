@@ -137,7 +137,7 @@ func New(cfg config.Config, h *handlers.Handlers) *echo.Echo {
 		})
 	}
 
-[[end]]	dynamic.Use(middleware.CSRF())
+[[end]]	dynamic.Use(middleware.CSRF(cfg))
 
 	if h != nil && h.Pool() != nil && cfg.Env != "test" {
 		dynamic.Use(middleware.RateLimit(h.Pool(), 60, time.Minute))

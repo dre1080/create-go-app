@@ -70,7 +70,7 @@ func buildCSP(nonce string, isDev bool, cdn string) string {
 		fontSrc += " " + cdn
 	}
 
-	return strings.Join([]string{
+	directives := []string{
 		"default-src 'self'",
 		scriptSrc,
 		styleSrc,
@@ -78,8 +78,13 @@ func buildCSP(nonce string, isDev bool, cdn string) string {
 		mediaSrc,
 		fontSrc,
 		connectSrc,
+[[- if .WithTurnstile]]
+		"frame-src https://challenges.cloudflare.com",
+[[- end]]
 		"object-src 'none'",
 		"base-uri 'self'",
 		"form-action 'self'",
-	}, "; ")
+	}
+
+	return strings.Join(directives, "; ")
 }

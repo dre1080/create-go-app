@@ -10,7 +10,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/lmittmann/tint"
 
-[[if .WithAuth]]	"[[.ModulePath]]/internal/auth"
+[[if or .WithAuth .WithTurnstile]]	"[[.ModulePath]]/internal/auth"
 [[end]]	"[[.ModulePath]]/internal/config"
 	"[[.ModulePath]]/internal/database"
 	"[[.ModulePath]]/internal/devcontainers"
@@ -85,6 +85,20 @@ func RunContext(ctx context.Context) int {
 		Config: cfg,
 		Pool:   pool,
 	}
+[[- if .WithTurnstile]]
+
+	turnstileVerifier, err := auth.NewTurnstileVerifier(
+		cfg.Turnstile.SiteKey,
+		cfg.Turnstile.SecretKey,
+		cfg.IsProductionLike(),
+	)
+	if err != nil {
+		slog.Error("init turnstile verifier", "error", err)
+		return 1
+	}
+
+	deps.Turnstile = turnstileVerifier
+[[- end]]
 [[- if .WithTenantRLS]]
 	deps.TenantDB = tenant.NewDB(pool)
 	if err := deps.TenantDB.VerifyTenantIsolation(ctx); err != nil {

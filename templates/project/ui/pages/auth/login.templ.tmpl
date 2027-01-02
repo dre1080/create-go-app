@@ -67,6 +67,11 @@ templ Login(email string, errs *validator.ValidationResult) {
 						<input type="checkbox" name="remember" class="checkbox checkbox-sm checkbox-primary"/>
 						<span>Keep me signed in (30 days, non-admin accounts)</span>
 					</label>
+					[[- if .WithTurnstile]]
+					if sk := layouts.TurnstileSiteKey(ctx); sk != "" {
+						<div class="cf-turnstile" data-sitekey={ sk } data-theme="auto"></div>
+					}
+					[[- end]]
 					@components.SubmitButton(components.SubmitButtonProps{
 						Label:         "Sign in",
 						BusyLabel:     "Signing in...",

@@ -10,7 +10,8 @@ import (
 	"github.com/riverqueue/river"
 [[- end]]
 
-	"[[.ModulePath]]/internal/config"
+[[if or .WithAuth .WithTurnstile]]	"[[.ModulePath]]/internal/auth"
+[[end]]	"[[.ModulePath]]/internal/config"
 [[- if .WithAuth]]
 	"[[.ModulePath]]/internal/database"
 [[- end]]
@@ -60,6 +61,10 @@ type Deps struct {
 [[- if .WithS3]]
 
 	Storage *storage.Client
+[[- end]]
+[[- if .WithTurnstile]]
+
+	Turnstile *auth.TurnstileVerifier
 [[- end]]
 [[- if .WithJobs]]
 

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -38,6 +39,7 @@ type Config struct {
 	SessionPrivilegedTimeout  time.Duration `env:"SESSION_PRIVILEGED_TIMEOUT"  envDefault:"12h"`
 	SessionRememberedIdle     time.Duration `env:"SESSION_REMEMBERED_IDLE"     envDefault:"168h"`
 	SessionRememberedAbsolute time.Duration `env:"SESSION_REMEMBERED_ABSOLUTE" envDefault:"720h"`
+	CSRFTrustedOrigins        []string      `env:"CSRF_TRUSTED_ORIGINS"        envSeparator:","`
 [[- if .WithAuth]]
 	PasswordResetTTL          time.Duration `env:"PASSWORD_RESET_TTL"          envDefault:"1h"`
 [[- end]]
@@ -85,8 +87,8 @@ type Config struct {
 [[- if .WithTurnstile]]
 
 	Turnstile struct {
-		SiteKey   string `env:"TURNSTILE_SITE_KEY"   envDefault:"1x00000000000000000000AA"`
-		SecretKey string `env:"TURNSTILE_SECRET_KEY" envDefault:"1x0000000000000000000000000000000AA"`
+		SiteKey   string `env:"TURNSTILE_SITE_KEY"`
+		SecretKey string `env:"TURNSTILE_SECRET_KEY"`
 	}
 [[- end]]
 [[- if .WithOAuth]]
@@ -116,6 +118,15 @@ func Load() (Config, error) {
 	}
 
 	cfg.Env = strings.ToLower(strings.TrimSpace(cfg.Env))
+[[- if .WithTurnstile]]
+	if cfg.IsDevelopment() &&
+		strings.TrimSpace(cfg.Turnstile.SiteKey) == "" &&
+		strings.TrimSpace(cfg.Turnstile.SecretKey) == "" {
+		cfg.Turnstile.SiteKey = "1x00000000000000000000AA"
+		cfg.Turnstile.SecretKey = "1x0000000000000000000000000000000AA"
+	}
+[[- end]]
+
 	if err := cfg.Validate(); err != nil {
 		if !envExplicit && cfg.Env == "production" {
 			return Config{}, fmt.Errorf(
@@ -148,6 +159,10 @@ func (c Config) Validate() error {
 		)
 	}
 
+	if err := validateCSRFTrustedOrigins(c.CSRFTrustedOrigins); err != nil {
+		errs = append(errs, err)
+	}
+
 	if c.IsProductionLike() {
 		if len(c.SessionKey) < 32 || c.SessionKey == defaultSessionKey {
 			errs = append(errs, errors.New("SESSION_SECRET_KEY must be >=32 bytes and non-default"))
@@ -178,13 +193,8 @@ func (c Config) Validate() error {
 [[- end]]
 [[- if .WithTurnstile]]
 
-		if c.Turnstile.SiteKey == "" || c.Turnstile.SiteKey == "1x00000000000000000000AA" ||
-			c.Turnstile.SecretKey == "" ||
-			c.Turnstile.SecretKey == "1x0000000000000000000000000000000AA" {
-			errs = append(
-				errs,
-				errors.New("real TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required"),
-			)
+		if err := validateTurnstileKeys(c.Turnstile.SiteKey, c.Turnstile.SecretKey); err != nil {
+			errs = append(errs, err)
 		}
 [[- end]]
 	}
@@ -233,3 +243,48 @@ func isPublicHTTPSOrigin(raw string) bool {
 
 	return host != "localhost" && host != "127.0.0.1" && host != "::1"
 }
+
+func validateCSRFTrustedOrigins(origins []string) error {
+	protection := http.NewCrossOriginProtection()
+	for _, raw := range origins {
+		origin := strings.TrimSpace(raw)
+		if origin == "" {
+			continue
+		}
+
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.User != nil {
+			return errors.New("CSRF_TRUSTED_ORIGINS must contain bare scheme://host[:port] origins without credentials")
+		}
+
+		if err := protection.AddTrustedOrigin(origin); err != nil {
+			return errors.New("CSRF_TRUSTED_ORIGINS must contain bare scheme://host[:port] origins without path, query or fragment")
+		}
+	}
+
+	return nil
+}
+[[- if .WithTurnstile]]
+
+func validateTurnstileKeys(site, secret string) error {
+	s := strings.TrimSpace(site)
+	sec := strings.TrimSpace(secret)
+	if s == "" || sec == "" {
+		return errors.New("real TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required")
+	}
+
+	switch s {
+	case "1x00000000000000000000AA", "2x00000000000000000000AB",
+		"1x00000000000000000000BB", "2x00000000000000000000BB", "3x00000000000000000000FF":
+		return errors.New("TURNSTILE_SITE_KEY must not use an official Cloudflare test key")
+	}
+
+	switch sec {
+	case "1x0000000000000000000000000000000AA", "2x0000000000000000000000000000000AA",
+		"3x0000000000000000000000000000000AA":
+		return errors.New("TURNSTILE_SECRET_KEY must not use an official Cloudflare test key")
+	}
+
+	return nil
+}
+[[- end]]

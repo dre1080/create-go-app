@@ -1,22 +1,159 @@
 package middleware
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/config"
 )
 
-// CSRF enforces cross-origin request protection using Go stdlib http.CrossOriginProtection.
-func CSRF() echo.MiddlewareFunc {
+type csrfBypassSentinelHandler struct{}
+
+func (csrfBypassSentinelHandler) ServeHTTP(http.ResponseWriter, *http.Request) {}
+
+// csrfBypassSentinel mirrors net/http's sentinelHandler in src/net/http/csrf.go
+// so ServeMux clean-path/trailing-slash redirects cannot bypass CSRF checks.
+var csrfBypassSentinel http.Handler = &csrfBypassSentinelHandler{}
+
+// CSRFConfig configures fail-closed cross-origin request protection backed by
+// Go 1.25+ stdlib net/http.CrossOriginProtection.
+type CSRFConfig struct {
+	// TrustedOrigins are exact bare origins ("scheme://host[:port]") passed to
+	// CrossOriginProtection.AddTrustedOrigin. Leave empty by default.
+	TrustedOrigins []string
+
+	// BypassPatterns are Go 1.22+ ServeMux path patterns (e.g. "/webhooks/")
+	// passed to CrossOriginProtection.AddInsecureBypassPattern for non-browser
+	// callbacks authenticated via HMAC signatures rather than session cookies.
+	BypassPatterns []string
+}
+
+// NewCSRF constructs a fail-closed Echo v5 CSRF middleware backed by Go stdlib
+// net/http.CrossOriginProtection.
+//
+// Why net/http.CrossOriginProtection instead of echomw.CSRF:
+//   - echomw.CSRF checks Sec-Fetch-Site, but when Sec-Fetch-Site is absent
+//     (non-HTTPS local dev, older browsers, stripping proxies) it skips Origin
+//     validation and falls back to legacy double-submit CSRF cookies +
+//     X-CSRF-Token headers/form fields. That breaks tokenless Templ forms and
+//     Datastar @post requests and emits Set-Cookie + Vary: Cookie on GETs.
+//   - net/http.CrossOriginProtection validates both Fetch Metadata
+//     (Sec-Fetch-Site) and Origin-vs-Host with zero cookies, tokens, or cache
+//     pollution.
+//
+// Fail-closed hardening over raw stdlib Check (src/net/http/csrf.go):
+//   - Safe methods (GET, HEAD, OPTIONS) always pass.
+//   - Direct matches against BypassPatterns bypass all checks.
+//   - Unsafe methods omitting both Sec-Fetch-Site and Origin are rejected (403).
+//   - When Sec-Fetch-Site is absent and Origin is present (not in TrustedOrigins),
+//     Origin must be a bare scheme://host[:port] matching both c.Scheme()
+//     (honoring X-Forwarded-Proto behind trusted TLS proxies) and req.Host.
+func NewCSRF(cfg CSRFConfig) (echo.MiddlewareFunc, error) {
 	protection := http.NewCrossOriginProtection()
+
+	trusted := make(map[string]struct{}, len(cfg.TrustedOrigins))
+	for _, raw := range cfg.TrustedOrigins {
+		origin := strings.TrimSpace(raw)
+		if origin == "" {
+			continue
+		}
+
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.User != nil {
+			return nil, fmt.Errorf("invalid csrf trusted origin %q: credentials not allowed", origin)
+		}
+
+		if err := protection.AddTrustedOrigin(origin); err != nil {
+			return nil, fmt.Errorf("invalid csrf trusted origin %q: %w", origin, err)
+		}
+
+		trusted[origin] = struct{}{}
+	}
+
+	var bypassMux *http.ServeMux
+	if len(cfg.BypassPatterns) > 0 {
+		bypassMux = http.NewServeMux()
+		for _, raw := range cfg.BypassPatterns {
+			pattern := strings.TrimSpace(raw)
+			if pattern == "" {
+				continue
+			}
+
+			protection.AddInsecureBypassPattern(pattern)
+			bypassMux.Handle(pattern, csrfBypassSentinel)
+		}
+	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
-			if err := protection.Check(c.Request()); err != nil {
+			req := c.Request()
+			switch req.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				return next(c)
+			}
+
+			if bypassMux != nil {
+				if handler, _ := bypassMux.Handler(req); handler == csrfBypassSentinel {
+					return next(c)
+				}
+			}
+
+			if err := protection.Check(req); err != nil {
 				return echo.NewHTTPError(http.StatusForbidden, "Cross-origin request blocked.")
+			}
+
+			secFetchSite := req.Header.Get("Sec-Fetch-Site")
+			origin := req.Header.Get(echo.HeaderOrigin)
+			if secFetchSite == "" {
+				if origin == "" {
+					return echo.NewHTTPError(http.StatusForbidden, "Cross-origin request blocked.")
+				}
+
+				if _, ok := trusted[origin]; !ok && !matchesRequestOrigin(c, origin) {
+					return echo.NewHTTPError(http.StatusForbidden, "Cross-origin request blocked.")
+				}
 			}
 
 			return next(c)
 		}
+	}, nil
+}
+
+// CSRF constructs the application CSRF middleware from config.Config.
+func CSRF(cfg config.Config) echo.MiddlewareFunc {
+	mw, err := NewCSRF(CSRFConfig{
+		TrustedOrigins: cfg.CSRFTrustedOrigins,
+	})
+	if err != nil {
+		slog.Error("invalid csrf configuration; failing closed on unsafe methods", "error", err)
+
+		return func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c *echo.Context) error {
+				switch c.Request().Method {
+				case http.MethodGet, http.MethodHead, http.MethodOptions:
+					return next(c)
+				}
+
+				return echo.NewHTTPError(http.StatusForbidden, "Cross-origin request blocked.")
+			}
+		}
 	}
+
+	return mw
+}
+
+func matchesRequestOrigin(c *echo.Context, rawOrigin string) bool {
+	parsed, err := url.Parse(rawOrigin)
+	if err != nil || parsed.User != nil || parsed.Opaque != "" ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return false
+	}
+
+	return strings.EqualFold(parsed.Scheme, c.Scheme()) &&
+		strings.EqualFold(parsed.Host, c.Request().Host)
 }

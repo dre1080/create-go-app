@@ -18,6 +18,9 @@ const (
 	UserRoleContextKey  ctxKey = "user_role"
 	FlashContextKey     ctxKey = "flash"
 	DevToolsContextKey  ctxKey = "dev_tools"
+[[- if .WithTurnstile]]
+	TurnstileSiteKeyContextKey ctxKey = "turnstile_site_key"
+[[- end]]
 )
 
 // DevTools carries local development dashboard URLs exposed in the navbar.
@@ -40,6 +43,14 @@ func currentDevTools(ctx context.Context) DevTools {
 	dt, _ := ctx.Value(DevToolsContextKey).(DevTools)
 	return dt
 }
+[[- if .WithTurnstile]]
+
+// TurnstileSiteKey returns the request-scoped Cloudflare Turnstile site key when set.
+func TurnstileSiteKey(ctx context.Context) string {
+	v, _ := ctx.Value(TurnstileSiteKeyContextKey).(string)
+	return v
+}
+[[- end]]
 
 templ App(title string) {
 	<!DOCTYPE html>
@@ -62,6 +73,11 @@ templ App(title string) {
 				{"prefetch":[{"where":{"href_matches":"/*"},"eagerness":"moderate"}]}
 			</script>
 			<script type="module" nonce={ templ.GetNonce(ctx) } src={ assets.Path(ctx, "/static/js/app.js") } defer></script>
+			[[- if .WithTurnstile]]
+			if TurnstileSiteKey(ctx) != "" {
+				<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+			}
+			[[- end]]
 		</head>
 		<body class="flex min-h-screen flex-col bg-base-100 font-sans text-base-content antialiased selection:bg-primary selection:text-primary-content">
 			<header class="sticky top-0 z-30 border-b border-base-300 bg-base-100/90 backdrop-blur-md">

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -13,7 +14,9 @@ import (
 	"[[.ModulePath]]/internal/ids"
 )
 
-// RateLimit enforces a PostgreSQL UNLOGGED fixed-window rate limit per client IP.
+// RateLimit enforces a PostgreSQL UNLOGGED fixed-window rate limit per client IP
+// on state-changing requests (skipping safe GET/HEAD/OPTIONS page loads so normal
+// browsing never incurs a Postgres write round-trip).
 func RateLimit(pool *pgxpool.Pool, limit int32, window time.Duration) echo.MiddlewareFunc {
 	if pool == nil || limit <= 0 || window <= 0 {
 		return func(next echo.HandlerFunc) echo.HandlerFunc { return next }
@@ -23,12 +26,23 @@ func RateLimit(pool *pgxpool.Pool, limit int32, window time.Duration) echo.Middl
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
+			switch c.Request().Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				return next(c)
+			}
+
 			now := time.Now().UTC()
 			windowStart := now.Truncate(window).Unix()
 			expiresAt := time.Unix(windowStart, 0).Add(window + window)
 
 			rlmID, err := ids.NewRateLimit()
 			if err != nil {
+				slog.WarnContext(
+					c.Request().Context(),
+					"generate rate limit id failed",
+					"error", err,
+				)
+
 				return next(c)
 			}
 
@@ -44,7 +58,17 @@ func RateLimit(pool *pgxpool.Pool, limit int32, window time.Duration) echo.Middl
 					ExpiresAt:   pgtype.Timestamptz{Time: expiresAt, Valid: true},
 				},
 			)
-			if err == nil && count > limit {
+			if err != nil {
+				slog.WarnContext(
+					c.Request().Context(),
+					"increment rate limit counter failed",
+					"error", err,
+				)
+
+				return next(c)
+			}
+
+			if count > limit {
 				return echo.NewHTTPError(
 					http.StatusTooManyRequests,
 					"Too many requests. Please slow down.",

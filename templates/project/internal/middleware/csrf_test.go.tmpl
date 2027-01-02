@@ -1,0 +1,223 @@
+package middleware_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/labstack/echo/v5"
+
+	"[[.ModulePath]]/internal/config"
+	"[[.ModulePath]]/internal/middleware"
+)
+
+func serveCSRFTest(app *echo.Echo, req *http.Request) *http.Response {
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+
+	return rec.Result()
+}
+
+func TestCSRF(t *testing.T) {
+	t.Parallel()
+
+	newApp := func(cfg middleware.CSRFConfig) *echo.Echo {
+		mw, err := middleware.NewCSRF(cfg)
+		if err != nil {
+			t.Fatalf("NewCSRF: %v", err)
+		}
+
+		app := echo.New()
+		app.IPExtractor = echo.ExtractIPFromXFFHeader(
+			echo.TrustLoopback(true),
+			echo.TrustPrivateNet(true),
+		)
+		app.Use(mw)
+		app.GET("/safe", func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) })
+		app.POST("/mutate", func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) })
+		app.POST(
+			"/webhooks/events",
+			func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) },
+		)
+
+		return app
+	}
+
+	tests := []struct {
+		name           string
+		cfg            middleware.CSRFConfig
+		method         string
+		target         string
+		secFetchSite   string
+		origin         string
+		forwardedProto string
+		want           int
+	}{
+		{
+			name:   "safe GET without headers allowed",
+			method: http.MethodGet,
+			target: "http://app.example.test/safe",
+			want:   http.StatusNoContent,
+		},
+		{
+			name:   "unsafe POST missing both Sec-Fetch-Site and Origin blocked",
+			method: http.MethodPost,
+			target: "http://app.example.test/mutate",
+			want:   http.StatusForbidden,
+		},
+		{
+			name:         "unsafe POST same-origin Sec-Fetch-Site allowed",
+			method:       http.MethodPost,
+			target:       "http://app.example.test/mutate",
+			secFetchSite: "same-origin",
+			want:         http.StatusNoContent,
+		},
+		{
+			name:         "unsafe POST none Sec-Fetch-Site allowed",
+			method:       http.MethodPost,
+			target:       "http://app.example.test/mutate",
+			secFetchSite: "none",
+			want:         http.StatusNoContent,
+		},
+		{
+			name:         "unsafe POST cross-site Sec-Fetch-Site blocked",
+			method:       http.MethodPost,
+			target:       "http://app.example.test/mutate",
+			secFetchSite: "cross-site",
+			origin:       "https://evil.example.test",
+			want:         http.StatusForbidden,
+		},
+		{
+			name:   "origin-only exact match allowed",
+			method: http.MethodPost,
+			target: "http://app.example.test/mutate",
+			origin: "http://app.example.test",
+			want:   http.StatusNoContent,
+		},
+		{
+			name:           "origin-only https behind TLS proxy allowed",
+			method:         http.MethodPost,
+			target:         "http://app.example.test/mutate",
+			origin:         "https://app.example.test",
+			forwardedProto: "https",
+			want:           http.StatusNoContent,
+		},
+		{
+			name:           "origin-only http downgrade behind TLS proxy blocked",
+			method:         http.MethodPost,
+			target:         "http://app.example.test/mutate",
+			origin:         "http://app.example.test",
+			forwardedProto: "https",
+			want:           http.StatusForbidden,
+		},
+		{
+			name:   "origin-only path rejected",
+			method: http.MethodPost,
+			target: "http://app.example.test/mutate",
+			origin: "http://app.example.test/path",
+			want:   http.StatusForbidden,
+		},
+		{
+			name:   "origin-only userinfo rejected",
+			method: http.MethodPost,
+			target: "http://app.example.test/mutate",
+			origin: "http://user@app.example.test",
+			want:   http.StatusForbidden,
+		},
+		{
+			name:         "explicit TrustedOrigins permits cross-site partner",
+			cfg:          middleware.CSRFConfig{TrustedOrigins: []string{"https://partner.example.test"}},
+			method:       http.MethodPost,
+			target:       "http://app.example.test/mutate",
+			secFetchSite: "cross-site",
+			origin:       "https://partner.example.test",
+			want:         http.StatusNoContent,
+		},
+		{
+			name:   "explicit BypassPatterns permits headerless webhook POST",
+			cfg:    middleware.CSRFConfig{BypassPatterns: []string{"/webhooks/"}},
+			method: http.MethodPost,
+			target: "http://app.example.test/webhooks/events",
+			want:   http.StatusNoContent,
+		},
+		{
+			name:   "non-matching path stays blocked when BypassPatterns configured",
+			cfg:    middleware.CSRFConfig{BypassPatterns: []string{"/webhooks/"}},
+			method: http.MethodPost,
+			target: "http://app.example.test/mutate",
+			want:   http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			app := newApp(tt.cfg)
+			req := httptest.NewRequestWithContext(context.Background(), tt.method, tt.target, nil)
+			req.RemoteAddr = "127.0.0.1:12345"
+
+			if tt.secFetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tt.secFetchSite)
+			}
+
+			if tt.origin != "" {
+				req.Header.Set(echo.HeaderOrigin, tt.origin)
+			}
+
+			if tt.forwardedProto != "" {
+				req.Header.Set("X-Forwarded-Proto", tt.forwardedProto)
+			}
+
+			resp := serveCSRFTest(app, req)
+			defer func() { _ = resp.Body.Close() }()
+
+			if resp.StatusCode != tt.want {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewCSRFRejectsInvalidTrustedOrigin(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range []string{
+		"not-an-origin",
+		"https://partner.example.test/path",
+		"https://partner.example.test?q=1",
+		"https://user@partner.example.test",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := middleware.NewCSRF(middleware.CSRFConfig{
+				TrustedOrigins: []string{bad},
+			}); err == nil {
+				t.Fatalf("expected error for invalid trusted origin %q", bad)
+			}
+		})
+	}
+
+	app := echo.New()
+	app.Use(middleware.CSRF(config.Config{
+		CSRFTrustedOrigins: []string{"https://bad.example.test/path"},
+	}))
+	app.POST("/mutate", func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) })
+
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://app.example.test/mutate",
+		nil,
+	)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+
+	resp := serveCSRFTest(app, req)
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("invalid config must fail closed with 403, got %d", resp.StatusCode)
+	}
+}

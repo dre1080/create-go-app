@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -57,11 +58,19 @@ func New(ctx context.Context, cfg config.Config) (*Client, error) {
 	return &Client{s3: s3Client, bucket: cfg.Storage.Bucket}, nil
 }
 
-// UploadObject sniffs MIME type against the closed allowlist and uploads key.
-func (c *Client) UploadObject(ctx context.Context, key string, data []byte) (string, error) {
-	detected := mimetype.Detect(data)
+// UploadReader sniffs MIME type from the first 512 bytes against the closed
+// allowlist and streams body to object storage without buffering the full payload.
+func (c *Client) UploadReader(ctx context.Context, key string, body io.Reader) (string, error) {
+	headBuf := make([]byte, 512)
 
-	contentType := detected.String()
+	n, readErr := io.ReadFull(body, headBuf)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return "", fmt.Errorf("peek object %s: %w", key, readErr)
+	}
+
+	head := headBuf[:n]
+
+	contentType := mimetype.Detect(head).String()
 	if !allowedContentTypes[contentType] {
 		return "", fmt.Errorf("disallowed upload content type %q", contentType)
 	}
@@ -69,7 +78,7 @@ func (c *Client) UploadObject(ctx context.Context, key string, data []byte) (str
 	_, err := c.s3.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(c.bucket),
 		Key:         aws.String(key),
-		Body:        bytes.NewReader(data),
+		Body:        io.MultiReader(bytes.NewReader(head), body),
 		ContentType: aws.String(contentType),
 	})
 	if err != nil {
@@ -77,6 +86,30 @@ func (c *Client) UploadObject(ctx context.Context, key string, data []byte) (str
 	}
 
 	return contentType, nil
+}
+
+// UploadObject sniffs MIME type against the closed allowlist and uploads key.
+func (c *Client) UploadObject(ctx context.Context, key string, data []byte) (string, error) {
+	return c.UploadReader(ctx, key, bytes.NewReader(data))
+}
+
+// OpenObject returns a streaming ReadCloser and content type for key.
+// Callers are responsible for closing the returned ReadCloser.
+func (c *Client) OpenObject(ctx context.Context, key string) (io.ReadCloser, string, error) {
+	out, err := c.s3.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("get object %s: %w", key, err)
+	}
+
+	ct := "application/octet-stream"
+	if out.ContentType != nil && *out.ContentType != "" {
+		ct = *out.ContentType
+	}
+
+	return out.Body, ct, nil
 }
 
 // DownloadObject fetches key and returns its bytes and content type.

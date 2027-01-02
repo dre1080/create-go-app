@@ -72,6 +72,10 @@ func (h *Handler) sendTransactionalEmail(
 
 // ShowForgotPassword renders the password recovery request form.
 func (h *Handler) ShowForgotPassword(c *echo.Context) error {
+[[- if .WithTurnstile]]
+	h.attachTurnstileContext(c)
+[[- end]]
+
 	return web.Render(c, pages.ForgotPassword(pages.ForgotPasswordProps{
 		Email: strings.TrimSpace(c.QueryParam("email")),
 	}))
