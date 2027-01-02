@@ -8,7 +8,7 @@ Scaffolds production-ready, vertical-slice web applications built on **Echo v5**
 
 | Layer | Technology |
 | --- | --- |
-| **HTTP & Routing** | Echo v5 (`github.com/labstack/echo/v5`), structured `slog` logging, CSRF, CSP nonces (+ CDN origin), PG-backed rate limiting |
+| **HTTP & Routing** | Echo v5 (`github.com/labstack/echo/v5`), structured `slog` logging, fail-closed `CrossOriginProtection` CSRF (`CSRF_TRUSTED_ORIGINS`, `BypassPatterns`), CSP nonces (+ CDN origin + Turnstile `frame-src`), mutation-scoped PG-backed rate limiting |
 | **UI & Reactivity** | Templ, Datastar v1 (`@starfederation/datastar/bundles/datastar.js` + `datastar-go`, skipping View Transitions on HTTP `422`), Native CSS MPA View Transitions + Speculation Rules, DaisyUI v5 dark-first Vercel monochrome theme (`app-dark` default / `app-light` toggle), Tailwind CSS v4, `display: none` + `allow-discrete` `.feedback-collapse` & `@keyframes feedback-enter` animated feedback, `ErrorSummary` with `#field-id` jump focus, sideways helmet SVG mark + B&W mascot, HugeIcons |
 | **Asset Pipeline** | Pure-Go esbuild (`internal/assets/build`), Tailwind CLI plugin, WebP conversion via `ffmpeg`, content-hashed `manifest.json`, embedded or CDN serving, Air `:7331 -> :<port>` proxy |
 | **Database** | PostgreSQL 18 (`pgvector/pgvector:pg18`), `pgx/v5`, `sqlc` (DDL-driven), Goose v3 advisory-locked zero-padded migrations, K-sortable TypeID PKs (`usr_`, `ses_`, `org_`, `tok_`, `idnt_`, `aud_`, `emb_`, `rlm_`) |
@@ -29,11 +29,11 @@ Toggle interactively or pass comma-separated via `--features`:
 | `tenant_rls` | Multi-tenant PostgreSQL `FORCE ROW LEVEL SECURITY` (`internal/tenant/isolation.go`: `WithTenantTx`, `WithAdminBypassTx`, boot verification, CI grep guard) | `auth` |
 | `vector` | Polymorphic HNSW cosine vector search (`internal/vector`) with pgvector 0.8+ `hnsw.iterative_scan = 'strict_order'` | — |
 | `jobs` | River transactional PostgreSQL queue + RiverUI mounted at `/admin/system/jobs` | — |
-| `s3` | S3/R2 object storage (`aws-sdk-go-v2`) with MIME allowlist + dev MinIO container | — |
+| `s3` | S3/R2 object storage (`aws-sdk-go-v2`) with streaming `UploadReader`/`OpenObject`, MIME allowlist + dev MinIO container | — |
 | `email` | Resend + SMTP mailer + dev Mailpit container | — |
 | `kamal` | Kamal v2 `config/deploy.yml`, multi-stage `Dockerfile`, CI deploy job (optional `kamal-proxy` auto-TLS) | — |
 | `sentry` | Sentry Echo middleware + goroutine panic capture | — |
-| `turnstile` | Cloudflare Turnstile bot-protection verifier & middleware | — |
+| `turnstile` | End-to-end Cloudflare Turnstile verifier, auth POST middleware, CSP `frame-src`, and conditional auth form widget | — |
 
 ## Prerequisites
 

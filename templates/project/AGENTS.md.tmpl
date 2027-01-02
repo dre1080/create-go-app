@@ -81,8 +81,9 @@ Strict codebase rules, design restrictions, and verification steps for humans an
 ### Bot Protection & Cloudflare Turnstile
 
 #### DO:
-- Gate public and auth POST forms with Turnstile (`internal/auth/turnstile.go`, `internal/middleware/turnstile.go`), loading the Turnstile script strictly when `SiteKey != ""`.
-- Allow local test bypass strictly outside production; staging and production fail closed on missing keys or dummy tokens.
+- Gate public and auth POST forms with Turnstile (`internal/auth/turnstile.go`, `internal/middleware/turnstile.go`), loading the Turnstile script and widget strictly when `layouts.TurnstileSiteKey(ctx) != ""`.
+- Keep `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` `envDefault` empty (local dev `Load()` auto-fills the always-pass pair only when both are unset); staging and production reject all official `1x`/`2x`/`3x` Cloudflare test keys fail-closed.
+- Allow `frame-src https://challenges.cloudflare.com` in `internal/middleware/csp.go` so Turnstile iframes load.
 
 #### DON'T:
 - **NEVER hardcode production Turnstile secrets in source.**

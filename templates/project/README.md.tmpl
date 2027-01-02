@@ -4,7 +4,7 @@ Full-stack Go 1.27+ web application built on **Echo v5**, **Templ**, **Datastar 
 
 ## Architecture & Features
 
-- **HTTP & Middleware**: Echo v5 (`internal/server`, `internal/middleware`) with structured `slog` logging, panic recovery, CSRF protection, per-request CSP nonces[[if eq .AssetMode "cdn"]] (with CDN origin support)[[end]], and PostgreSQL-backed rate limiting.
+- **HTTP & Middleware**: Echo v5 (`internal/server`, `internal/middleware`) with structured `slog` logging, panic recovery, fail-closed `CrossOriginProtection` CSRF (`CSRF_TRUSTED_ORIGINS`, `BypassPatterns`), per-request CSP nonces[[if eq .AssetMode "cdn"]] (with CDN origin support)[[end]], and mutation-scoped PostgreSQL-backed rate limiting (skipping safe `GET`/`HEAD`/`OPTIONS`).
 - **UI & Assets**: Server-rendered Templ components (`ui/`), Datastar v1 SSE interactivity (omitting View Transitions on HTTP `422` validation morphs), native CSS MPA View Transitions + Speculation Rules, DaisyUI v5 dark-first Vercel monochrome theme (`app-dark` default / `app-light` toggle with zero-FOUC persistence), Tailwind CSS v4, smooth `display: none` + `allow-discrete` `.feedback-collapse` and `@keyframes feedback-enter` form feedback animations, `ErrorSummary` with clickable `#field-id` jump focus, monochrome sideways helmet brand mark (`BrandMark`) + B&W mascot, HugeIcons SVG codegen, and a pure-Go esbuild pipeline (`internal/assets/build`) producing content-hashed `static/manifest.json`.
 - **Database**: PostgreSQL 18 (`pgx/v5`), DDL-driven `sqlc` (`db/queries/` → `internal/database/`), advisory-locked Goose v3 migrations (`db/migrations/`), and K-sortable TypeID primary keys (`internal/ids/`).
 - **Validation**: Reusable Templ form controls (`EmailInput`, `PhoneInput`, `PasswordInput`, `Combobox`, `CountrySelect`, `ErrorSummary`) with `onBlur` validation and `onInput` immediate recovery, backed by `internal/validator/` (`AfterShip/email-verifier` + bounded DNS singleflight MX cache, `mailcheck` typo hints, `libphonenumber`, `zxcvbn`, `go-playground/validator/v10`) and live Datastar SSE endpoints (`/validate/email`, `/validate/password`).
@@ -33,13 +33,13 @@ Full-stack Go 1.27+ web application built on **Echo v5**, **Templ**, **Datastar 
 - **Background Jobs**: River transactional PostgreSQL queue (`internal/jobs`)[[if .WithAdmin]] with RiverUI mounted at `/admin/system/jobs`[[end]].
 [[- end]]
 [[- if .WithS3]]
-- **Object Storage**: S3/R2 client (`internal/storage`) with strict MIME sniffing allowlist.
+- **Object Storage**: S3/R2 client (`internal/storage`) with streaming `UploadReader`/`OpenObject` and strict MIME sniffing allowlist.
 [[- end]]
 [[- if .WithEmail]]
 - **Email**: Transactional mailer (`internal/mailer`) supporting Resend API and SMTP (local Mailpit in dev).
 [[- end]]
 [[- if .WithTurnstile]]
-- **Bot Protection**: Cloudflare Turnstile verification (`internal/auth/turnstile.go`, `internal/middleware/turnstile.go`).
+- **Bot Protection**: End-to-end Cloudflare Turnstile verification (`internal/auth/turnstile.go`, `internal/middleware/turnstile.go`) wired onto auth POST forms with conditional script/widget loading and CSP `frame-src`.
 [[- end]]
 [[- if .WithSentry]]
 - **Observability**: Sentry Echo middleware and goroutine panic capture (`internal/sentry`).
